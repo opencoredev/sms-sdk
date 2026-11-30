@@ -78,7 +78,7 @@ You need a sender that each provider account may use, registered where the desti
 
 ### Can SMS SDK send MMS through Vonage?
 
-No. The `vonage()` adapter uses the Messages API's `sms` channel only, and a message with a nonempty `mediaUrls` array throws `UnsupportedFieldError` before any request. Send MMS through the Twilio, Telnyx, or Plivo adapter.
+No. The `vonage()` adapter uses the Messages API's `sms` channel only, so a message with a nonempty `mediaUrls` array throws `UnsupportedFieldError` before any request when Vonage is the first adapter, and skips Vonage when it is a fallback. Send MMS through the Twilio, Telnyx, or Plivo adapter.
 
 ### Does SMS SDK charge per message?
 

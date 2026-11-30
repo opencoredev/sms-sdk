@@ -32,7 +32,7 @@ SMS SDK uses only the Messages API. Its `vonage()` adapter never calls `rest.nex
 - The Messages API has no message lookup. From 0.2.0, `getMessage` reads the Reports API, which needs the API key and secret even with JWT auth, and whose per-record status values for Messages are not fully documented. {/* unreleased: remove when sms-sdk#6 ships */}
 - Vonage describes the webhook `payload_hash` only as "a SHA-256 hash of the payload". SMS SDK checks it against the exact raw body. If Vonage ever hashes a re-serialized body instead, verification fails with `body_hash_mismatch`.
 - Vonage documents no freshness window for the webhook JWT. SMS SDK accepts tokens issued within 300 seconds.
-- No short codes and no MMS. The Messages API has an MMS channel, but the adapter sends only on the `sms` channel, so a message with a nonempty `mediaUrls` array throws `UnsupportedFieldError` before any request. For MMS with SMS SDK, use [Twilio](/providers/twilio), [Telnyx](/providers/telnyx), or [Plivo](/providers/plivo).
+- No short codes and no MMS. The Messages API has an MMS channel, but the adapter sends only on the `sms` channel, so a message with a nonempty `mediaUrls` array throws `UnsupportedFieldError` before any request when Vonage is the first adapter, and skips Vonage when it is a fallback. For MMS with SMS SDK, use [Twilio](/providers/twilio), [Telnyx](/providers/telnyx), or [Plivo](/providers/plivo).
 
 The same notes are in `adapter.support.notes` at runtime.
 
