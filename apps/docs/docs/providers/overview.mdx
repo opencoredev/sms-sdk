@@ -7,7 +7,7 @@ sidebar:
 
 Every adapter uses the same `send()` call and the same webhook events, so you can pick by features and switch later. Start with the provider where your numbers and sender registrations already live.
 
-To send through any adapter you need your own account with that provider and a sender the account is allowed to use. That sender is not always a phone number: depending on the provider and the destination country it can be a long code, a toll-free number, a short code, an alphanumeric sender ID, or a number pool such as a Twilio Messaging Service. SMS SDK is an MIT-licensed library, not a provider, and charges nothing per message; the provider bills your account.
+To send real messages through a provider adapter you need your own account with that provider and a sender the account is allowed to use. That sender is not always a phone number: depending on the provider and the destination country it can be a long code, a toll-free number, a short code, an alphanumeric sender ID, or a number pool such as a Twilio Messaging Service. SMS SDK is an MIT-licensed library, not a provider, and charges nothing per message; the provider bills your account for usage under its own pricing. Tests with `memory()` need no account at all.
 
 ## Which one should I pick?
 
@@ -74,12 +74,12 @@ For a provider that is not listed, see [Build your own adapter](/advanced/writin
 
 ### Do I need a phone number for every provider?
 
-You need a sender that each provider account may use, registered where the destination country requires it. It can be a number, a short code, or an alphanumeric sender ID, and Twilio, Telnyx, and Plivo also accept a number pool through `{ messagingService }`. See [Sender types](#sender-types). With [fallback](/sending/fallback-and-retries), each adapter sends from its own sender, so register one with every provider in the chain.
+You need a sender that each provider account may use, registered where the destination country requires it. It can be a number, a short code, or an alphanumeric sender ID, and Twilio, Telnyx, and Plivo also accept a number pool through `{ messagingService }`. See [Sender types](#sender-types). With [fallback](/sending/fallback-and-retries), every provider account in the chain must be authorized to use the sender it sends from, registered with that provider where the country requires it.
 
 ### Can SMS SDK send MMS through Vonage?
 
-No. The `vonage()` adapter uses the Messages API's `sms` channel only, and a message with `mediaUrls` throws `UnsupportedFieldError` before any request. Send MMS through the Twilio, Telnyx, or Plivo adapter.
+No. The `vonage()` adapter uses the Messages API's `sms` channel only, and a message with a nonempty `mediaUrls` array throws `UnsupportedFieldError` before any request. Send MMS through the Twilio, Telnyx, or Plivo adapter.
 
 ### Does SMS SDK charge per message?
 
-No. SMS SDK is an MIT-licensed npm package (`@opencoredev/sms-sdk`) that calls your own provider account. The provider bills you for each message at its own prices.
+No. SMS SDK is an MIT-licensed npm package (`@opencoredev/sms-sdk`) that calls your own provider account. The provider bills your account for usage under its own pricing, often per segment and sometimes with carrier fees. See [why the segment count is not a price](/sending/length-and-cost#the-estimate-is-not-a-price).
