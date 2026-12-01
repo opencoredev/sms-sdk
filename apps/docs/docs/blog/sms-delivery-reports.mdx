@@ -169,7 +169,7 @@ A message with no final report after a few hours is usually one of three things:
 
 - Look at the message in your provider's console or logs. If it says delivered and your database doesn't, the problem is the callback, not the carrier.
 - Confirm the status URL your provider has on file, and that the send passed `webhookUrl` if that's how you set it.
-- Look for 401s in your server logs. A wrong auth token, a proxy that changes the URL Twilio signed, or a Telnyx key from another account all fail verification. [Webhook security](/receiving/webhook-security) covers the proxy case.
+- Look for 401s in your server logs. A wrong auth token, a proxy that changes the URL Twilio signed, or a Telnyx key from another account all fail verification. [Webhook security](/receiving/webhook-security) covers the proxy case, and the [webhook signature verifier](/tools/sms-webhook-verifier) shows which check a saved request fails.
 
 SMS SDK 0.1.1 doesn't poll providers for status. If you need an answer for one message, look it up by its provider ID in the provider's API, for example Twilio's [Message resource](https://www.twilio.com/docs/messaging/api/message-resource). Don't resend just because a report is missing: the first message may have arrived.
 

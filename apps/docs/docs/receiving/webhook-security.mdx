@@ -7,7 +7,7 @@ search:
   keywords: ["verify twilio webhook signature", "x-twilio-signature node.js", "telnyx webhook signature", "sms webhook verification", "sms delivery webhook security"]
 ---
 
-Your SMS webhook URL is public, so anyone can post a fake "delivered" or "STOP" to it. `parseSmsWebhook()` checks the provider's signature or credentials before it reads any field, and throws `WebhookSignatureError` if the request is not authentic. The most common failure is a URL mismatch behind a proxy, covered [below](#fix-url-mismatches-behind-a-proxy).
+Your SMS webhook URL is public, so anyone can post a fake "delivered" or "STOP" to it. `parseSmsWebhook()` checks the provider's signature or credentials before it reads any field, and throws `WebhookSignatureError` if the request is not authentic. The most common failure is a URL mismatch behind a proxy, covered [below](#fix-url-mismatches-behind-a-proxy). To see which check one saved request fails, paste it into the [webhook signature verifier](/tools/sms-webhook-verifier).
 
 ## Respond to failures
 
@@ -187,3 +187,4 @@ To verify without parsing, for example in middleware, `/webhooks` exports `verif
 
 - [Receive webhooks](/receiving/webhooks)
 - [Test without a provider](/testing/local-testing)
+- [Check a saved webhook in the signature verifier](/tools/sms-webhook-verifier)
