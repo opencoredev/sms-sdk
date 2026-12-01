@@ -94,7 +94,7 @@ export async function POST(request: Request): Promise<Response> {
         </fieldset>
 
         <div class="field" data-field="url">
-          <label class="field-label" for="wh-url">Webhook URL, exactly as configured in the provider</label>
+          <label class="field-label" for="wh-url">URL the provider called, including any query string it added (such as bodySHA256)</label>
           <input id="wh-url" class="input mono" type="url" spellcheck="false" autocomplete="off" placeholder="https://example.com/webhooks/sms" data-in="url" />
         </div>
         <div class="field">
@@ -721,7 +721,7 @@ export async function POST(request: Request): Promise<Response> {
         if (verdict) {
           verdict.textContent =
           provider() === "telnyx"
-            ? "This browser can't make an Ed25519 key for the example. Paste your own Telnyx webhook instead."
+            ? "This browser's Web Crypto has no Ed25519, so it can't make or check Telnyx signatures. Use a current Chrome, Edge, Firefox or Safari."
             : "This browser can't run Web Crypto on this page.";
           verdict.className = "verdict mono fail";
         }

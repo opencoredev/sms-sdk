@@ -156,7 +156,28 @@ async function checkTwilio(input: VerifierInput, checks: Check[]): Promise<boole
   return valid;
 }
 
+/** RFC 8032 test vector 1's public key: valid, so an import failure means the browser lacks Ed25519. */
+const RFC8032_PUBLIC_KEY = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+
+export async function supportsEd25519(): Promise<boolean> {
+  try {
+    const bytes = new Uint8Array(RFC8032_PUBLIC_KEY.match(/../g)?.map((byte) => parseInt(byte, 16)) ?? []);
+    await crypto.subtle.importKey("raw", bytes, { name: "Ed25519" }, false, ["verify"]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function checkTelnyx(input: VerifierInput, checks: Check[]): Promise<boolean> {
+  if (!(await supportsEd25519())) {
+    checks.push({
+      label: "Browser",
+      ok: false,
+      detail: "This browser's Web Crypto has no Ed25519, so it can't check Telnyx signatures. Use a current Chrome, Edge, Firefox or Safari.",
+    });
+    return false;
+  }
   const timestamp = input.extra.trim();
   if (!/^\d+$/.test(timestamp)) {
     checks.push({ label: "telnyx-timestamp", ok: false, detail: "Enter the telnyx-timestamp header, a Unix time in seconds." });

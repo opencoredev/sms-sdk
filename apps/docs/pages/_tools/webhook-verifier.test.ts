@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-import { makeExample, verifyWebhook, type VerifierInput, type VerifierProvider } from "./webhook-verifier";
+import { makeExample, supportsEd25519, verifyWebhook, type VerifierInput, type VerifierProvider } from "./webhook-verifier";
 
 // Signatures here are made with node:crypto, independently of the SDK, so a
 // pass proves the page's verifier agrees with how each provider signs.
@@ -84,6 +84,9 @@ describe("Telnyx", () => {
     expect(strict.valid).toBe(false);
     expect(strict.checks.find((check) => check.label === "telnyx-timestamp")?.ok).toBe(false);
     expect((await verifyWebhook({ ...old, checkAge: false })).valid).toBe(true);
+  });
+  test("detects Ed25519 support", async () => {
+    expect(await supportsEd25519()).toBe(true);
   });
   test("rejects a key that isn't 32 bytes", async () => {
     expect((await verifyWebhook({ ...input, secret: "c2hvcnQ=" })).valid).toBe(false);
