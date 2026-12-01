@@ -48,6 +48,9 @@ describe("Twilio", () => {
     const tampered = await verifyWebhook({ ...input, url: jsonUrl, body: json.replace("delivered", "failed"), signature });
     expect(tampered.valid).toBe(false);
     expect(tampered.checks.find((check) => check.label === "bodySHA256")?.ok).toBe(false);
+    const blank = await verifyWebhook({ ...input, url: jsonUrl, body: "", signature });
+    expect(blank.valid).toBe(false);
+    expect(blank.checks.find((check) => check.label === "bodySHA256")?.ok).toBe(false);
   });
 });
 

@@ -118,12 +118,11 @@ async function checkTwilio(input: VerifierInput, checks: Check[]): Promise<boole
   }
   checks.push({ label: "Webhook URL", ok: true, detail: signedUrl });
 
-  // The SDK treats a request as JSON when the URL carries bodySHA256 and the
-  // Content-Type is application/json. The page has no headers to read, so a
-  // body that parses as JSON stands in for the Content-Type.
+  // Twilio adds bodySHA256 to the URL only for JSON bodies, so its presence
+  // means the body hash must match and the signature covers the URL alone.
   const bodyHash = url.searchParams.get("bodySHA256");
   let params: Array<readonly [string, string]> = [];
-  if (bodyHash !== null && isJson(input.body)) {
+  if (bodyHash !== null) {
     const matches = (await sha256Hex(input.body)) === bodyHash.toLowerCase();
     checks.push({
       label: "bodySHA256",
@@ -155,15 +154,6 @@ async function checkTwilio(input: VerifierInput, checks: Check[]): Promise<boole
       : `Doesn't match. With this token, URL and body Twilio would have sent ${expected}. Check the URL (scheme, host, path and query exactly as in the Twilio console) and that you used the primary Auth Token.`,
   });
   return valid;
-}
-
-function isJson(body: string): boolean {
-  try {
-    JSON.parse(body);
-    return /^\s*[[{]/.test(body);
-  } catch {
-    return false;
-  }
 }
 
 async function checkTelnyx(input: VerifierInput, checks: Check[]): Promise<boolean> {
