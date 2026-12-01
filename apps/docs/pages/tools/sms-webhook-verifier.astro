@@ -1,0 +1,729 @@
+---
+// SMS webhook signature verifier. Every pass or fail comes from the SDK's own
+// verify helpers (through _tools/webhook-verifier.ts), run in the browser.
+//
+// Direction: the segment calculator's system (same tokens, type and column).
+// - Reference: a request inspector, where each check sits on its own line.
+// - Palette: the landing tokens; green-grey marks a passing check and the rust
+//   edge (--uni) marks the step that failed.
+// - Type: DM Sans for prose, JetBrains Mono for headers, secrets and results.
+// - Layout: one column. The answer first, then the form, then the checks.
+// - Signature: the result as an ordered list of checks, stopping at the one that failed.
+// - Avoiding: card grids, pill badges, gradient blobs, a hero illustration.
+import PageLayout from "blume/components/layout/PageLayout.astro";
+import data from "blume:data";
+
+import { PROVIDER_FIELDS, type VerifierProvider } from "../_tools/webhook-verifier";
+
+const { config } = data;
+const pageTitle = "SMS webhook signature verifier for Twilio, Telnyx, Plivo and Vonage";
+const pageDescription =
+  "Paste an SMS delivery or inbound webhook and your secret to see whether its signature verifies and which check fails. Runs in your browser; nothing is sent.";
+
+const providers = Object.entries(PROVIDER_FIELDS) as [VerifierProvider, (typeof PROVIDER_FIELDS)[VerifierProvider]][];
+
+// webhook-verifier.test.ts type-checks this sample against the SDK source.
+const serverExample = `import { parseTwilioWebhook, WebhookSignatureError } from "@opencoredev/sms-sdk/webhooks";
+
+export async function POST(request: Request): Promise<Response> {
+  try {
+    const event = await parseTwilioWebhook({
+      request,
+      credentials: { authToken: process.env.TWILIO_AUTH_TOKEN! },
+      publicUrl: "https://example.com/webhooks/sms",
+    });
+    console.log(event.type, event.dedupeKey);
+    return new Response(null, { status: 204 });
+  } catch (error) {
+    if (error instanceof WebhookSignatureError) {
+      console.warn("Rejected webhook:", error.reason);
+      return new Response("Invalid signature", { status: 401 });
+    }
+    throw error;
+  }
+}`;
+---
+
+<PageLayout
+  site={{ title: config.title, description: config.description }}
+  logo={config.logo}
+  banner={config.banner}
+  analytics={config.analytics}
+  navigation={data.navigation}
+  favicon={config.favicon}
+  appleIcon={config.appleIcon}
+  fontCssVars={data.fontCssVars}
+  themeMode="dark"
+  searchEnabled={config.search.enabled}
+  siteUrl={config.site}
+  ogEnabled={config.og.enabled}
+  page={{ title: pageTitle, description: pageDescription, route: "/tools/sms-webhook-verifier" }}
+  lastModified="2026-12-01"
+>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500&family=JetBrains+Mono:wght@400&display=swap"
+  />
+
+  <main class="tool">
+    <div class="wrap">
+      <header class="intro">
+        <p class="kicker mono">Free tool · runs in your browser</p>
+        <h1>SMS webhook signature verifier</h1>
+        <p class="lede">
+          Paste a delivery status or inbound SMS webhook from Twilio, Telnyx, Plivo or Vonage with your secret, and see whether the signature verifies and which check fails. Most failures come from a URL that differs from the one the provider signed, a body that was parsed and re-serialized, or the wrong secret.
+        </p>
+      </header>
+
+      <section class="calc" aria-labelledby="form-title">
+        <h2 id="form-title" class="sr-only">Verifier</h2>
+        <fieldset class="providers">
+          <legend class="field-label">Provider</legend>
+          <div class="examples">
+            {providers.map(([id, fields], index) => (
+              <label class="choice">
+                <input type="radio" name="provider" value={id} checked={index === 0} data-provider />
+                <span>{fields.name}</span>
+              </label>
+            ))}
+          </div>
+          <p class="method mono" data-out="method">{PROVIDER_FIELDS.twilio.method}</p>
+        </fieldset>
+
+        <div class="field" data-field="url">
+          <label class="field-label" for="wh-url">Webhook URL, exactly as configured in the provider</label>
+          <input id="wh-url" class="input mono" type="url" spellcheck="false" autocomplete="off" placeholder="https://example.com/webhooks/sms" data-in="url" />
+        </div>
+        <div class="field">
+          <label class="field-label" for="wh-body">Raw request body</label>
+          <textarea id="wh-body" class="body mono" rows="4" spellcheck="false" data-in="body"></textarea>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label class="field-label" for="wh-signature" data-out="signature-label">X-Twilio-Signature</label>
+            <input id="wh-signature" class="input mono" type="text" spellcheck="false" autocomplete="off" data-in="signature" />
+          </div>
+          <div class="field" data-field="extra" hidden>
+            <label class="field-label" for="wh-extra" data-out="extra-label">telnyx-timestamp</label>
+            <input id="wh-extra" class="input mono" type="text" spellcheck="false" autocomplete="off" data-in="extra" />
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="wh-secret" data-out="secret-label">Auth Token</label>
+          <input id="wh-secret" class="input mono" type="password" spellcheck="false" autocomplete="off" data-in="secret" />
+        </div>
+        <label class="check">
+          <input type="checkbox" checked data-in="age" />
+          <span>Reject signatures older than 5 minutes (Telnyx and Vonage), as the SDK does</span>
+        </label>
+
+        <div class="actions">
+          <button type="button" class="primary" data-action="verify">Verify signature</button>
+          <button type="button" class="example" data-action="example">Fill in an example</button>
+        </div>
+
+        <div class="result" aria-live="polite" data-out="result" hidden>
+          <p class="verdict mono" data-out="verdict"></p>
+          <ol class="checks" data-out="checks"></ol>
+        </div>
+        <p class="note">
+          Checked with <code>verifyTwilioSignature()</code>, <code>verifyTelnyxSignature()</code>, <code>verifyPlivoSignatureV2()</code> and <code>verifyVonageSignature()</code> from <a class="u" href="/receiving/webhook-security">SMS SDK</a>, in this tab. Your secret and the request never leave the page. Use a test secret or rotate a live one afterwards if you prefer.
+        </p>
+      </section>
+
+      <article class="prose">
+        <h2>How each provider signs SMS webhooks</h2>
+        <p>
+          Each provider proves a webhook came from it in a different way. The tool runs the same checks SMS SDK runs on your server.
+        </p>
+        <div class="table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Provider</th>
+                <th scope="col">Header</th>
+                <th scope="col">What is signed</th>
+                <th scope="col">Secret</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Twilio</td>
+                <td class="mono">X-Twilio-Signature</td>
+                <td>Base64 HMAC-SHA1 of the full URL plus every POST parameter, sorted by name. A JSON body is covered by <code>bodySHA256</code> in the URL instead.</td>
+                <td>Auth Token</td>
+              </tr>
+              <tr>
+                <td>Telnyx</td>
+                <td class="mono">telnyx-signature-ed25519, telnyx-timestamp</td>
+                <td>Ed25519 signature of <code>timestamp|body</code>.</td>
+                <td>Account public key</td>
+              </tr>
+              <tr>
+                <td>Plivo</td>
+                <td class="mono">X-Plivo-Signature-V2, X-Plivo-Signature-V2-Nonce</td>
+                <td>Base64 HMAC-SHA256 of the URL without its query string, plus the nonce. The body is not covered.</td>
+                <td>Auth Token</td>
+              </tr>
+              <tr>
+                <td>Vonage</td>
+                <td class="mono">Authorization: Bearer</td>
+                <td>An HS256 JWT with an <code>iat</code> time and a <code>payload_hash</code>, the SHA-256 of the body.</td>
+                <td>Signature secret</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Bandwidth sends Basic auth credentials instead of a signature, and Sinch uses Basic auth or an HMAC your account manager sets up. SMS SDK checks both, and <a class="u" href="/receiving/webhook-security#how-each-provider-signs">Webhook security</a> covers them.
+        </p>
+
+        <h2>Why a webhook signature fails</h2>
+        <p>
+          <strong>The URL differs.</strong> Twilio and Plivo sign the URL they called. Behind a proxy or load balancer, your app can see <code>http://</code>, another host or another port. Verify against the public URL from the provider console, including Twilio's query string. In SMS SDK, pass it as <code>publicUrl</code>.
+        </p>
+        <p>
+          <strong>The body was parsed first.</strong> Telnyx and Vonage sign the exact bytes they sent. If a framework parses JSON and you re-serialize it, spacing and key order can change and the check fails. Read the raw body before anything parses it.
+        </p>
+        <p>
+          <strong>The secret is the wrong one.</strong> Twilio signs with the account's primary Auth Token, not an API key secret. Vonage signs with the signature secret from the dashboard, not the API secret. Telnyx needs the public key from the same account that owns the number.
+        </p>
+        <p>
+          <strong>The request is old.</strong> SMS SDK rejects a Telnyx timestamp or Vonage <code>iat</code> more than 300 seconds from now, so a captured request can't be replayed later. Turn the age check off above to test a saved request. Twilio and Plivo sign no timestamp, so deduplicate events instead, as <a class="u" href="/receiving/webhooks">Receive webhooks</a> shows.
+        </p>
+
+        <h2>Verify webhooks in your code</h2>
+        <p>
+          Install SMS SDK with <code>npm install @opencoredev/sms-sdk</code>. Each provider has a parser that verifies the signature, then returns a normalized event, and throws <code>WebhookSignatureError</code> with a <code>reason</code> when the check fails:
+        </p>
+        <pre class="code"><code>{serverExample}</code></pre>
+        <p>
+          <code>parseTelnyxWebhook()</code>, <code>parsePlivoWebhook()</code> and <code>parseVonageWebhook()</code> work the same way with each provider's credentials. The <a class="u" href="/providers/twilio">Twilio</a>, <a class="u" href="/providers/telnyx">Telnyx</a>, <a class="u" href="/providers/plivo">Plivo</a> and <a class="u" href="/providers/vonage">Vonage</a> guides show a full route with offline tests, and <a class="u" href="/blog/sms-delivery-reports">SMS delivery reports</a> shows what to store from each event.
+        </p>
+
+        <nav class="next" aria-label="Related pages">
+          <a class="u" href="/receiving/webhook-security">Webhook security</a>
+          <a class="u" href="/receiving/webhooks">Receive webhooks</a>
+          <a class="u" href="/blog/sms-delivery-reports">SMS delivery reports</a>
+          <a class="u" href="/tools/sms-segment-calculator">SMS segment calculator</a>
+        </nav>
+      </article>
+    </div>
+  </main>
+</PageLayout>
+
+<style>
+  .tool {
+    --bg: #121110;
+    --surface: #181715;
+    --line: #262420;
+    --line-2: #34312c;
+    --text: #e9e6df;
+    --muted: #8f8c84;
+    --rule: #4a4741;
+    --ok: #a9c4a0;
+    --ok-bg: rgba(169, 196, 160, 0.12);
+    --uni: #e8957a;
+    --uni-bg: rgba(217, 119, 87, 0.18);
+    --focus: #e9e6df;
+    --sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, monospace;
+    background: var(--bg);
+    color: var(--text);
+    font: 400 16px/1.6 var(--sans);
+    min-height: 100vh;
+  }
+  /* Light mode: the landing page's paper palette. Text colors meet 4.5:1 on --bg and --surface. */
+  :global(:root[data-theme="light"]) .tool {
+    --bg: #f7f5f0;
+    --surface: #f1eee7;
+    --line: #e3dfd6;
+    --line-2: #d4cfc4;
+    --text: #1c1a17;
+    --muted: #6b6760;
+    --rule: #b9b3a8;
+    --ok: #3d6b33;
+    --ok-bg: rgba(61, 107, 51, 0.1);
+    --uni: #a8473b;
+    --uni-bg: rgba(196, 97, 63, 0.16);
+    --focus: #1c1a17;
+  }
+  .tool :is(h1, h2, p, button, label, legend, dt, td, th, a) {
+    font-family: var(--sans);
+  }
+  .tool :is(code, pre, .mono, textarea, input) {
+    font-family: var(--mono);
+  }
+  .tool a {
+    color: inherit;
+    text-decoration: none;
+  }
+  .wrap {
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 0 24px 96px;
+  }
+  .u {
+    text-decoration: underline !important;
+    text-decoration-color: var(--rule) !important;
+    text-underline-offset: 4px;
+    transition: text-decoration-color 0.15s;
+  }
+  .u:hover {
+    text-decoration-color: var(--text) !important;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .intro {
+    padding: 88px 0 32px;
+  }
+  .kicker {
+    margin: 0 0 14px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  h1 {
+    font-weight: 500;
+    font-size: 44px;
+    line-height: 1.1;
+    letter-spacing: -0.025em;
+    margin: 0 0 20px;
+    text-wrap: balance;
+  }
+  .lede {
+    font-size: 18px;
+    color: var(--muted);
+    margin: 0;
+    text-wrap: pretty;
+  }
+
+  .calc {
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface);
+    padding: 24px;
+    display: grid;
+    gap: 16px;
+  }
+  .providers {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  .field-label {
+    display: block;
+    font-size: 14px;
+    color: var(--muted);
+    margin-bottom: 8px;
+    padding: 0;
+  }
+  .method {
+    margin: 10px 0 0;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .field {
+    min-width: 0;
+  }
+  .field[hidden] {
+    display: none;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+  .row:has(> [data-field="extra"][hidden]) {
+    grid-template-columns: 1fr;
+  }
+  .input,
+  .body {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--line-2);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .body {
+    min-height: 104px;
+    resize: vertical;
+  }
+  .input:focus-visible,
+  .body:focus-visible,
+  .example:focus-visible,
+  .primary:focus-visible,
+  .choice:has(input:focus-visible),
+  .check input:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .examples {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .choice {
+    position: relative;
+    font-size: 14px;
+    border: 1px solid var(--line-2);
+    border-radius: 8px;
+    padding: 5px 13px;
+    cursor: pointer;
+    transition:
+      border-color 0.15s,
+      background-color 0.15s;
+  }
+  .choice input {
+    position: absolute;
+    opacity: 0;
+    inset: 0;
+    margin: 0;
+    cursor: pointer;
+  }
+  .choice:hover {
+    border-color: var(--rule);
+  }
+  .choice:has(input:checked) {
+    border-color: var(--text);
+    background: var(--bg);
+  }
+  .check {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    font-size: 14px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .check input {
+    margin: 4px 0 0;
+    accent-color: var(--text);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .primary,
+  .example {
+    font: inherit;
+    font-size: 14px;
+    border-radius: 8px;
+    padding: 7px 14px;
+    cursor: pointer;
+    transition:
+      border-color 0.15s,
+      background-color 0.15s,
+      opacity 0.15s;
+  }
+  .primary {
+    color: var(--bg);
+    background: var(--text);
+    border: 1px solid var(--text);
+  }
+  .primary:hover {
+    opacity: 0.88;
+  }
+  .example {
+    color: var(--text);
+    background: transparent;
+    border: 1px solid var(--line-2);
+  }
+  .example:hover {
+    border-color: var(--rule);
+    background: var(--bg);
+  }
+  .primary:active,
+  .example:active {
+    transform: scale(0.97);
+  }
+
+  .result {
+    border-top: 1px solid var(--line);
+    padding-top: 18px;
+  }
+  .result[hidden] {
+    display: none;
+  }
+  .verdict {
+    margin: 0 0 12px;
+    font-size: 20px;
+  }
+  .verdict.pass {
+    color: var(--ok);
+  }
+  .verdict.fail {
+    color: var(--uni);
+  }
+  .checks {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+  .checks :global(li) {
+    border: 1px solid var(--line);
+    border-left-width: 3px;
+    border-radius: 10px;
+    background: var(--bg);
+    padding: 10px 14px 12px;
+  }
+  .checks :global(li.pass) {
+    border-left-color: var(--ok);
+  }
+  .checks :global(li.fail) {
+    border-left-color: var(--uni);
+    background: var(--uni-bg);
+  }
+  .checks :global(.check-head) {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .checks :global(.check-text) {
+    display: block;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .note {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .note code {
+    font-size: 12px;
+  }
+
+  .prose {
+    padding-top: 24px;
+  }
+  .prose h2 {
+    font-weight: 500;
+    font-size: 26px;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+    margin: 48px 0 12px;
+  }
+  .prose p {
+    margin: 0 0 16px;
+    color: var(--text);
+    text-wrap: pretty;
+  }
+  .prose strong {
+    font-weight: 500;
+  }
+  .prose code {
+    font-size: 0.88em;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+  }
+  .table {
+    overflow-x: auto;
+    margin: 0 0 16px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  table {
+    width: 100%;
+    margin: 0;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  th,
+  td {
+    text-align: left;
+    vertical-align: top;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  td.mono {
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+  }
+  th {
+    font-weight: 500;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .code {
+    margin: 0 0 16px;
+    padding: 16px 18px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    overflow-x: auto;
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
+  .prose .code code {
+    padding: 0;
+    border: 0;
+    background: none;
+    font-size: inherit;
+  }
+  .next {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 28px;
+    margin-top: 40px;
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
+    font-size: 15px;
+  }
+
+  @media (max-width: 720px) {
+    .intro {
+      padding: 56px 0 24px;
+    }
+    h1 {
+      font-size: 32px;
+    }
+    .lede {
+      font-size: 16px;
+    }
+    .calc {
+      padding: 16px;
+    }
+    .row {
+      grid-template-columns: 1fr;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .example,
+    .primary,
+    .choice,
+    .u {
+      transition: none;
+    }
+    .example:active,
+    .primary:active {
+      transform: none;
+    }
+  }
+</style>
+
+<script>
+  import { makeExample, PROVIDER_FIELDS, verifyWebhook, type VerifierProvider } from "../_tools/webhook-verifier";
+
+  const setupVerifier = () => {
+    const root = document.querySelector<HTMLElement>(".calc");
+    if (!root) return;
+    const field = (name: string) => root.querySelector<HTMLInputElement & HTMLTextAreaElement>(`[data-in="${name}"]`);
+    const out = (name: string) => root.querySelector<HTMLElement>(`[data-out="${name}"]`);
+    const provider = () =>
+      (root.querySelector<HTMLInputElement>("[data-provider]:checked")?.value ?? "twilio") as VerifierProvider;
+
+    const showFields = () => {
+      const fields = PROVIDER_FIELDS[provider()];
+      const url = root.querySelector<HTMLElement>('[data-field="url"]');
+      const extra = root.querySelector<HTMLElement>('[data-field="extra"]');
+      if (url) url.hidden = !fields.url;
+      if (extra) extra.hidden = fields.extra === undefined;
+      const set = (name: string, value: string) => {
+        const target = out(name);
+        if (target) target.textContent = value;
+      };
+      set("method", fields.method);
+      set("signature-label", fields.signature);
+      set("extra-label", fields.extra ?? "");
+      set("secret-label", fields.secret);
+      const result = out("result");
+      if (result) result.hidden = true;
+    };
+
+    const verify = async () => {
+      const result = await verifyWebhook({
+        provider: provider(),
+        url: field("url")?.value ?? "",
+        body: field("body")?.value ?? "",
+        signature: field("signature")?.value ?? "",
+        extra: field("extra")?.value ?? "",
+        secret: field("secret")?.value ?? "",
+        checkAge: field("age")?.checked ?? true,
+        now: Date.now(),
+      });
+      const verdict = out("verdict");
+      if (verdict) {
+        verdict.textContent = result.valid ? "Signature verified" : "Signature not verified";
+        verdict.className = `verdict mono ${result.valid ? "pass" : "fail"}`;
+      }
+      out("checks")?.replaceChildren(
+        ...result.checks.map((check) => {
+          const item = document.createElement("li");
+          item.className = check.ok ? "pass" : "fail";
+          const head = document.createElement("span");
+          head.className = "check-head";
+          const label = document.createElement("span");
+          label.textContent = check.label;
+          const state = document.createElement("span");
+          state.textContent = check.ok ? "pass" : "fail";
+          head.append(label, state);
+          const text = document.createElement("span");
+          text.className = "check-text";
+          text.textContent = check.detail;
+          item.append(head, text);
+          return item;
+        }),
+      );
+      const box = out("result");
+      if (box) box.hidden = false;
+    };
+
+    const fillExample = async () => {
+      try {
+        const example = await makeExample(provider(), Date.now());
+        for (const name of ["url", "body", "signature", "extra", "secret"] as const) {
+          const input = field(name);
+          if (input) input.value = example[name];
+        }
+        await verify();
+      } catch {
+        const verdict = out("verdict");
+        if (verdict) {
+          verdict.textContent =
+          provider() === "telnyx"
+            ? "This browser can't make an Ed25519 key for the example. Paste your own Telnyx webhook instead."
+            : "This browser can't run Web Crypto on this page.";
+          verdict.className = "verdict mono fail";
+        }
+        out("checks")?.replaceChildren();
+        const box = out("result");
+        if (box) box.hidden = false;
+      }
+    };
+
+    root.querySelectorAll<HTMLInputElement>("[data-provider]").forEach((input) => input.addEventListener("change", showFields));
+    root.querySelector('[data-action="verify"]')?.addEventListener("click", () => void verify());
+    root.querySelector('[data-action="example"]')?.addEventListener("click", () => void fillExample());
+    showFields();
+  };
+
+  // ClientRouter swaps pages without a full load, so run setup on every page view.
+  document.addEventListener("astro:page-load", setupVerifier);
+</script>

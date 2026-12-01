@@ -86,6 +86,7 @@ export default defineConfig({
         "",
         "- The blog at https://www.sms-sdk.com/blog has longer guides, such as choosing a Twilio alternative, switching providers, and SMS fallback without double-texting. RSS: https://www.sms-sdk.com/blog/rss.xml",
         "- The SMS segment calculator at https://www.sms-sdk.com/tools/sms-segment-calculator counts a message's characters, GSM-7 or UCS-2 encoding, and segments with `estimateSegments()`.",
+        "- The SMS webhook signature verifier at https://www.sms-sdk.com/tools/sms-webhook-verifier checks a Twilio, Telnyx, Plivo, or Vonage webhook signature in the browser with the SDK's own verify helpers and shows which check fails.",
         "",
         "Every page below is also available as Markdown: append `.md` to its URL.",
       ].join("\n"),
