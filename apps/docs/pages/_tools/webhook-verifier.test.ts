@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash, createHmac, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,6 +33,10 @@ describe("Twilio", () => {
     const expected = signed(authToken, url, body.replace("delivered", "failed"));
     expect(result.checks.at(-1)?.detail).toContain(expected);
   });
+  test("passes a GET request signed over the URL alone", async () => {
+    const signature = createHmac("sha1", authToken).update(url).digest("base64");
+    expect((await verifyWebhook({ ...input, body: "", signature })).valid).toBe(true);
+  });
   test("fails the wrong URL", async () => {
     expect((await verifyWebhook({ ...input, url: "https://example.com/webhooks/twilio" })).valid).toBe(false);
   });
@@ -63,6 +67,13 @@ describe("Telnyx", () => {
   });
   test("fails a changed body", async () => {
     expect((await verifyWebhook({ ...input, body: body.replace("finalized", "sent") })).valid).toBe(false);
+  });
+  test("uses the SDK's floor-then-compare boundary", async () => {
+    const edge = { ...input, ...stamp(nowSec + 301) };
+    const result = await verifyWebhook(edge);
+    expect(result.valid).toBe(false);
+    expect(result.checks.find((check) => check.label === "telnyx-timestamp")?.ok).toBe(false);
+    expect((await verifyWebhook({ ...input, ...stamp(nowSec - 300) })).valid).toBe(true);
   });
   test("rejects an old timestamp unless the age check is off", async () => {
     const old = { ...input, ...stamp(nowSec - 3600) };
@@ -114,6 +125,11 @@ describe("Vonage", () => {
   test("fails the wrong secret", async () => {
     expect((await verifyWebhook({ ...input, secret: "another_secret" })).valid).toBe(false);
   });
+  test("says the body is not authenticated when payload_hash is empty", async () => {
+    const result = await verifyWebhook({ ...input, signature: `Bearer ${jwt({ iat: nowSec, payload_hash: "" })}`, body: "anything" });
+    expect(result.valid).toBe(true);
+    expect(result.checks.find((check) => check.label === "payload_hash")?.detail).toContain("not authenticated");
+  });
   test("rejects an old iat unless the age check is off", async () => {
     const old = { ...input, signature: `Bearer ${jwt({ iat: nowSec - 3600, payload_hash: hash })}` };
     expect((await verifyWebhook(old)).valid).toBe(false);
@@ -140,6 +156,7 @@ describe("serverExample on the verifier page", () => {
     if (raw === undefined) throw new Error("serverExample not found in sms-webhook-verifier.astro");
     const code = raw.replaceAll("\\`", "`").replaceAll("\\${", "${");
     const work = await mkdtemp(join(tmpdir(), "sms-webhook-sample-"));
+    try {
     const file = join(work, "sample.ts");
     await writeFile(file, `${code}\n`);
     // The sample and the SDK source read process.env; declare it rather than pull in @types/node.
@@ -161,5 +178,8 @@ describe("serverExample on the verifier page", () => {
       .getPreEmitDiagnostics(program)
       .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
     expect(messages).toEqual([]);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
   });
 });

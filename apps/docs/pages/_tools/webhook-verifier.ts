@@ -8,9 +8,9 @@
 // SDK source by path, the same way segments.ts does.
 import { hmac, sha256Hex, toBase64, toBase64Url, utf8 } from "../../../../packages/sms-sdk/src/core/crypto.ts";
 import { computePlivoSignatureV2, verifyPlivoSignatureV2 } from "../../../../packages/sms-sdk/src/webhooks/plivo.ts";
-import { verifyTelnyxSignature } from "../../../../packages/sms-sdk/src/webhooks/telnyx.ts";
+import { TELNYX_DEFAULT_TOLERANCE_SEC, verifyTelnyxSignature } from "../../../../packages/sms-sdk/src/webhooks/telnyx.ts";
 import { computeTwilioSignature, verifyTwilioSignature } from "../../../../packages/sms-sdk/src/webhooks/twilio.ts";
-import { verifyVonageSignature } from "../../../../packages/sms-sdk/src/webhooks/vonage.ts";
+import { VONAGE_DEFAULT_TOLERANCE_SEC, verifyVonageSignature } from "../../../../packages/sms-sdk/src/webhooks/vonage.ts";
 
 export type VerifierProvider = "twilio" | "telnyx" | "plivo" | "vonage";
 
@@ -61,7 +61,7 @@ export const PROVIDER_FIELDS: Record<
   },
   plivo: {
     name: "Plivo",
-    signature: "X-Plivo-Signature-V2",
+    signature: "X-Plivo-Signature-V2 or X-Plivo-Signature-Ma-V2",
     extra: "X-Plivo-Signature-V2-Nonce",
     secret: "Auth Token",
     url: true,
@@ -76,44 +76,55 @@ export const PROVIDER_FIELDS: Record<
   },
 };
 
-const MAX_AGE_SEC = 300;
+const mismatchHint: Record<VerifierProvider, string> = {
+  twilio: "Check the Auth Token and that the URL and body are exactly what Twilio sent.",
+  telnyx: "Check that the public key is from the account that owns the number, and that the timestamp and body are exactly what Telnyx sent.",
+  plivo: "Check the Auth Token, the URL and the nonce.",
+  vonage: "Use the signature secret from the Vonage dashboard, not the API secret, and paste the whole JWT.",
+};
 
 const reasonText: Record<string, string> = {
   missing_signature: "The signature header is empty.",
   malformed_signature: "The signature isn't in the format this provider sends.",
-  stale_timestamp: "The signature is older than 5 minutes. Turn off the age check to test a saved webhook.",
   invalid_credentials: "The key isn't a valid key for this provider.",
-  invalid_signature: "The signature doesn't match. The secret, URL or body differs from what the provider signed.",
   body_hash_mismatch: "The body isn't the one that was signed. Paste the raw body, not reformatted JSON.",
 };
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-function ageCheck(label: string, epochSec: number, now: number): Check {
-  const age = Math.round(now / 1000 - epochSec);
-  const fresh = Math.abs(age) <= MAX_AGE_SEC;
+/** The same comparison the SDK makes: whole seconds now, minus the signed time, within the tolerance. */
+function timeCheck(label: string, signedSec: number, now: number, tolerance: number, checkAge: boolean): Check {
+  const skew = Math.floor(now / 1000) - signedSec;
+  const when = skew >= 0 ? `Signed ${skew} seconds ago` : `Signed ${-skew} seconds in the future`;
+  if (!checkAge) return { label, ok: true, detail: `${when}. Freshness not checked.` };
+  const fresh = Math.abs(skew) <= tolerance;
   return {
     label,
     ok: fresh,
-    detail: fresh ? `${age} seconds old, inside the 5-minute window.` : `${age} seconds old. The SDK rejects anything older than 300 seconds.`,
+    detail: fresh
+      ? `${when}, inside the ${tolerance}-second window.`
+      : `${when}. The SDK rejects a time more than ${tolerance} seconds from now. Turn off the age check to test a saved request.`,
   };
 }
 
 async function checkTwilio(input: VerifierInput, checks: Check[]): Promise<boolean> {
+  const signedUrl = input.url.trim();
   let url: URL;
   try {
-    url = new URL(input.url.trim());
+    url = new URL(signedUrl);
   } catch {
     checks.push({ label: "Webhook URL", ok: false, detail: "Enter the full URL Twilio calls, starting with https://." });
     return false;
   }
-  checks.push({ label: "Webhook URL", ok: true, detail: url.href });
+  checks.push({ label: "Webhook URL", ok: true, detail: signedUrl });
 
+  // The SDK treats a request as JSON when the URL carries bodySHA256 and the
+  // Content-Type is application/json. The page has no headers to read, so a
+  // body that parses as JSON stands in for the Content-Type.
   const bodyHash = url.searchParams.get("bodySHA256");
   let params: Array<readonly [string, string]> = [];
-  if (bodyHash !== null) {
-    const actual = await sha256Hex(input.body);
-    const matches = actual === bodyHash.toLowerCase();
+  if (bodyHash !== null && isJson(input.body)) {
+    const matches = (await sha256Hex(input.body)) === bodyHash.toLowerCase();
     checks.push({
       label: "bodySHA256",
       ok: matches,
@@ -123,19 +134,19 @@ async function checkTwilio(input: VerifierInput, checks: Check[]): Promise<boole
     });
     if (!matches) return false;
   } else {
-    params = [...new URLSearchParams(input.body.trim())];
+    params = [...new URLSearchParams(input.body)];
     checks.push({
       label: "Form parameters",
-      ok: params.length > 0,
+      ok: true,
       detail:
         params.length > 0
           ? `${params.length} ${params.length === 1 ? "parameter" : "parameters"}, sorted by name and appended to the URL before signing.`
-          : "The body has no form parameters. Paste the raw application/x-www-form-urlencoded body.",
+          : "No form parameters, so only the URL is signed, as for a GET request.",
     });
   }
 
-  const valid = await verifyTwilioSignature({ authToken: input.secret, url: url.href, params, signature: input.signature.trim() });
-  const expected = await computeTwilioSignature({ authToken: input.secret, url: url.href, params });
+  const valid = await verifyTwilioSignature({ authToken: input.secret, url: signedUrl, params, signature: input.signature.trim() });
+  const expected = await computeTwilioSignature({ authToken: input.secret, url: signedUrl, params });
   checks.push({
     label: "Signature",
     ok: valid,
@@ -146,14 +157,22 @@ async function checkTwilio(input: VerifierInput, checks: Check[]): Promise<boole
   return valid;
 }
 
+function isJson(body: string): boolean {
+  try {
+    JSON.parse(body);
+    return /^\s*[[{]/.test(body);
+  } catch {
+    return false;
+  }
+}
+
 async function checkTelnyx(input: VerifierInput, checks: Check[]): Promise<boolean> {
   const timestamp = input.extra.trim();
   if (!/^\d+$/.test(timestamp)) {
     checks.push({ label: "telnyx-timestamp", ok: false, detail: "Enter the telnyx-timestamp header, a Unix time in seconds." });
     return false;
   }
-  const age = ageCheck("telnyx-timestamp", Number(timestamp), input.now);
-  checks.push(input.checkAge ? age : { ...age, ok: true, detail: `${age.detail.split(".")[0]}. Age check off.` });
+  checks.push(timeCheck("telnyx-timestamp", Number(timestamp), input.now, TELNYX_DEFAULT_TOLERANCE_SEC, input.checkAge));
   const result = await verifyTelnyxSignature({
     publicKey: input.secret.trim(),
     rawBody: input.body,
@@ -166,7 +185,7 @@ async function checkTelnyx(input: VerifierInput, checks: Check[]): Promise<boole
     return true;
   }
   if (result.reason !== "stale_timestamp") {
-    checks.push({ label: "Signature", ok: false, detail: reasonText[result.reason] ?? result.reason });
+    checks.push({ label: "Signature", ok: false, detail: reasonText[result.reason] ?? `Doesn't match. ${mismatchHint.telnyx}` });
   }
   return false;
 }
@@ -197,7 +216,7 @@ async function checkPlivo(input: VerifierInput, checks: Check[]): Promise<boolea
     ok: valid,
     detail: valid
       ? "X-Plivo-Signature-V2 matches."
-      : `Doesn't match. With this token, URL and nonce Plivo would have sent ${expected}. Check the URL and that the token belongs to the account (or subaccount) that owns the number.`,
+      : `Doesn't match. With this token, URL and nonce Plivo would have sent ${expected}. X-Plivo-Signature-V2 is signed with the Auth Token of the account or subaccount that owns the number, and X-Plivo-Signature-Ma-V2 with the main account's Auth Token.`,
   });
   return valid;
 }
@@ -223,36 +242,30 @@ async function checkVonage(input: VerifierInput, checks: Check[]): Promise<boole
     checks.push({ label: "JWT", ok: false, detail: "Paste the Authorization header: Bearer followed by a JWT with an iat claim." });
     return false;
   }
-  checks.push({
-    label: "JWT",
-    ok: true,
-    detail: typeof claims?.["payload_hash"] === "string" ? "Has iat and payload_hash claims." : "Has an iat claim and no payload_hash.",
-  });
-  const age = ageCheck("iat", iat, input.now);
+  const hash = claims?.["payload_hash"];
+  const hasHash = typeof hash === "string" && hash.length > 0;
+  checks.push({ label: "JWT", ok: true, detail: hasHash ? "Has iat and payload_hash claims." : "Has an iat claim and no payload_hash." });
   const result = await verifyVonageSignature({
     signatureSecret: input.secret,
     authorization,
     rawBody: input.body,
     now: input.checkAge ? input.now : iat * 1000,
   });
-  if (result.valid) {
-    checks.push({ label: "Signature", ok: true, detail: "HS256 signature matches this signature secret." });
-    checks.push(input.checkAge ? age : { ...age, detail: `${age.detail.split(".")[0]}. Age check off.`, ok: true });
-    if (typeof claims?.["payload_hash"] === "string") checks.push({ label: "payload_hash", ok: true, detail: "Matches the SHA-256 of the body." });
-    return true;
-  }
-  if (result.reason === "stale_timestamp") {
-    checks.push({ label: "Signature", ok: true, detail: "HS256 signature matches this signature secret." });
-    checks.push(age);
+  if (!result.valid && result.reason !== "stale_timestamp" && result.reason !== "body_hash_mismatch") {
+    checks.push({ label: "Signature", ok: false, detail: reasonText[result.reason] ?? `Doesn't match. ${mismatchHint.vonage}` });
     return false;
   }
-  if (result.reason === "body_hash_mismatch") {
-    checks.push({ label: "Signature", ok: true, detail: "HS256 signature matches this signature secret." });
-    checks.push({ label: "payload_hash", ok: false, detail: reasonText["body_hash_mismatch"] ?? "" });
-    return false;
+  checks.push({ label: "Signature", ok: true, detail: "HS256 signature matches this signature secret." });
+  const age = timeCheck("iat", iat, input.now, VONAGE_DEFAULT_TOLERANCE_SEC, input.checkAge);
+  checks.push(age);
+  if (!age.ok) return false;
+  if (!hasHash) {
+    checks.push({ label: "payload_hash", ok: true, detail: "No payload_hash claim, so the body is not authenticated." });
+    return result.valid;
   }
-  checks.push({ label: "Signature", ok: false, detail: `${reasonText[result.reason] ?? result.reason} Use the signature secret from the Vonage dashboard, not the API secret.` });
-  return false;
+  const bodyOk = result.valid;
+  checks.push({ label: "payload_hash", ok: bodyOk, detail: bodyOk ? "Matches the SHA-256 of the body." : (reasonText["body_hash_mismatch"] ?? "") });
+  return bodyOk;
 }
 
 /** Runs the SDK's verifier for one provider and explains each step. */

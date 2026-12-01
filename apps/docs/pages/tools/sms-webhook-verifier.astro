@@ -33,7 +33,8 @@ export async function POST(request: Request): Promise<Response> {
       publicUrl: "https://example.com/webhooks/sms",
     });
     console.log(event.type, event.dedupeKey);
-    return new Response(null, { status: 204 });
+    // Empty TwiML answers both status callbacks and inbound messages without a reply.
+    return new Response("<Response></Response>", { headers: { "content-type": "text/xml" } });
   } catch (error) {
     if (error instanceof WebhookSignatureError) {
       console.warn("Rejected webhook:", error.reason);
@@ -129,7 +130,7 @@ export async function POST(request: Request): Promise<Response> {
           <ol class="checks" data-out="checks"></ol>
         </div>
         <p class="note">
-          Checked with <code>verifyTwilioSignature()</code>, <code>verifyTelnyxSignature()</code>, <code>verifyPlivoSignatureV2()</code> and <code>verifyVonageSignature()</code> from <a class="u" href="/receiving/webhook-security">SMS SDK</a>, in this tab. Your secret and the request never leave the page. Use a test secret or rotate a live one afterwards if you prefer.
+          Checked with <code>verifyTwilioSignature()</code>, <code>verifyTelnyxSignature()</code>, <code>verifyPlivoSignatureV2()</code> and <code>verifyVonageSignature()</code> from <a class="u" href="/receiving/webhook-security">SMS SDK</a>, in this tab. Your secret and the request never leave the page. Use a test secret or rotate a live one afterwards if you prefer. A text box turns CRLF line breaks into LF, so a raw body with CRLF line breaks can fail here and pass on your server.
         </p>
       </section>
 
@@ -163,21 +164,21 @@ export async function POST(request: Request): Promise<Response> {
               </tr>
               <tr>
                 <td>Plivo</td>
-                <td class="mono">X-Plivo-Signature-V2, X-Plivo-Signature-V2-Nonce</td>
+                <td class="mono">X-Plivo-Signature-V2 (or -Ma-V2), X-Plivo-Signature-V2-Nonce</td>
                 <td>Base64 HMAC-SHA256 of the URL without its query string, plus the nonce. The body is not covered.</td>
-                <td>Auth Token</td>
+                <td>Auth Token (main account's for -Ma-V2)</td>
               </tr>
               <tr>
-                <td>Vonage</td>
+                <td>Vonage Messages API</td>
                 <td class="mono">Authorization: Bearer</td>
-                <td>An HS256 JWT with an <code>iat</code> time and a <code>payload_hash</code>, the SHA-256 of the body.</td>
+                <td>An HS256 JWT with an <code>iat</code> time and, when present, a <code>payload_hash</code>, the SHA-256 of the body.</td>
                 <td>Signature secret</td>
               </tr>
             </tbody>
           </table>
         </div>
         <p>
-          Bandwidth sends Basic auth credentials instead of a signature, and Sinch uses Basic auth or an HMAC your account manager sets up. SMS SDK checks both, and <a class="u" href="/receiving/webhook-security#how-each-provider-signs">Webhook security</a> covers them.
+          For Bandwidth, SMS SDK checks the Basic auth credentials on your callback. For Sinch, it checks Basic auth or an HMAC secret your Sinch account manager sets up. The tool doesn't cover them, and <a class="u" href="/receiving/webhook-security#how-each-provider-signs">Webhook security</a> covers them.
         </p>
 
         <h2>Why a webhook signature fails</h2>
@@ -653,11 +654,18 @@ export async function POST(request: Request): Promise<Response> {
       set("signature-label", fields.signature);
       set("extra-label", fields.extra ?? "");
       set("secret-label", fields.secret);
-      const result = out("result");
-      if (result) result.hidden = true;
+      hideResult();
+    };
+
+    let run = 0;
+    const hideResult = () => {
+      run += 1;
+      const box = out("result");
+      if (box) box.hidden = true;
     };
 
     const verify = async () => {
+      const current = ++run;
       const result = await verifyWebhook({
         provider: provider(),
         url: field("url")?.value ?? "",
@@ -668,6 +676,7 @@ export async function POST(request: Request): Promise<Response> {
         checkAge: field("age")?.checked ?? true,
         now: Date.now(),
       });
+      if (current !== run) return;
       const verdict = out("verdict");
       if (verdict) {
         verdict.textContent = result.valid ? "Signature verified" : "Signature not verified";
@@ -696,14 +705,18 @@ export async function POST(request: Request): Promise<Response> {
     };
 
     const fillExample = async () => {
+      const current = ++run;
+      const chosen = provider();
       try {
-        const example = await makeExample(provider(), Date.now());
+        const example = await makeExample(chosen, Date.now());
+        if (current !== run || chosen !== provider()) return;
         for (const name of ["url", "body", "signature", "extra", "secret"] as const) {
           const input = field(name);
           if (input) input.value = example[name];
         }
         await verify();
       } catch {
+        if (current !== run) return;
         const verdict = out("verdict");
         if (verdict) {
           verdict.textContent =
@@ -719,6 +732,10 @@ export async function POST(request: Request): Promise<Response> {
     };
 
     root.querySelectorAll<HTMLInputElement>("[data-provider]").forEach((input) => input.addEventListener("change", showFields));
+    root.querySelectorAll("[data-in]").forEach((input) => {
+      input.addEventListener("input", hideResult);
+      input.addEventListener("change", hideResult);
+    });
     root.querySelector('[data-action="verify"]')?.addEventListener("click", () => void verify());
     root.querySelector('[data-action="example"]')?.addEventListener("click", () => void fillExample());
     showFields();
