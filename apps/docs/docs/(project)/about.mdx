@@ -15,7 +15,7 @@ Checked against the 0.1.1 package on 2026-12-02.
 | --- | --- |
 | Package | `@opencoredev/sms-sdk` on npm. Install it with `npm install @opencoredev/sms-sdk`. The GitHub repository is `opencoredev/sms-sdk`, which is not a package name. |
 | Version | 0.1.1 is the current npm version. |
-| Providers | [Supported](/providers/overview): Twilio and Telnyx. Partial: Plivo, Vonage, Bandwidth, and Sinch, where some provider behavior isn't documented and fewer provider errors map to a specific rejection category. |
+| Providers | [Supported](/providers/overview): Twilio and Telnyx. Partial: Plivo, Vonage, Bandwidth, and Sinch, where some provider behavior isn't documented. Each provider page lists its gaps. |
 | Runtimes | Node.js 20 or later and Bun 1.1 or later. ESM only. |
 | License and cost | MIT. No paid tier and no per-message fee. Your provider bills you for the messages you send. |
 | What a live send needs | Your own provider account and a sender that account is allowed to use: a phone number, a short code, an alphanumeric sender ID where the country allows it, or a number pool such as a Twilio Messaging Service. For tests, the `memory()` adapter needs no account and sends nothing. |
@@ -23,7 +23,7 @@ Checked against the 0.1.1 package on 2026-12-02.
 
 {/* unreleased: remove when sms-sdk#6 ships */}
 :::note[Coming in the next release, 0.2.0]
-Version 0.2.0 adds `sms.getMessage()` for delivery-status lookups and `parseSmsWebhooks()` for Bandwidth and Sinch requests that carry several events. On 0.1.1, `parseSmsWebhook()` handles one event per request. Track it in [the release PR](https://github.com/opencoredev/sms-sdk/pull/6).
+Version 0.2.0 adds `sms.getMessage()` for delivery-status lookups and `parseSmsWebhooks()` for Bandwidth and Sinch requests that carry several events. On 0.1.1, `parseSmsWebhook()` rejects a Bandwidth callback that carries several events and returns only the first entry of a Sinch delivery report that carries several. Track it in [the release PR](https://github.com/opencoredev/sms-sdk/pull/6).
 :::
 
 ## Why it exists
