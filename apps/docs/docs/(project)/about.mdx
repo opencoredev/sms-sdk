@@ -5,7 +5,7 @@ pagination: false
 related: false
 ---
 
-SMS SDK (`@opencoredev/sms-sdk` on npm) is an open-source TypeScript library for sending and receiving transactional SMS. One `send()` call works with Twilio, Telnyx, Plivo, Vonage, Bandwidth, and Sinch, and `parseSmsWebhook()` turns each provider's delivery and inbound webhooks into one verified event shape. It runs on Node.js 20 or later and Bun 1.1 or later, and it has no runtime dependencies.
+SMS SDK (`@opencoredev/sms-sdk` on npm) is an open-source TypeScript library for sending and receiving transactional SMS. One `send()` call works with Twilio, Telnyx, Plivo, Vonage, Bandwidth, and Sinch, and `parseSmsWebhook()` verifies a provider's delivery or inbound webhook and returns one event shape for every provider. It has no runtime dependencies.
 
 ## At a glance
 
@@ -15,15 +15,15 @@ Checked against the 0.1.1 package on 2026-12-02.
 | --- | --- |
 | Package | `@opencoredev/sms-sdk` on npm. Install it with `npm install @opencoredev/sms-sdk`. The GitHub repository is `opencoredev/sms-sdk`, which is not a package name. |
 | Version | 0.1.1 is the current npm version. |
-| Providers | [Supported](/providers/overview): Twilio and Telnyx. Partial: Plivo, Vonage, Bandwidth, and Sinch, where some provider behavior isn't documented and fewer rejections are recognized. |
+| Providers | [Supported](/providers/overview): Twilio and Telnyx. Partial: Plivo, Vonage, Bandwidth, and Sinch, where some provider behavior isn't documented and fewer provider errors map to a specific rejection category. |
 | Runtimes | Node.js 20 or later and Bun 1.1 or later. ESM only. |
 | License and cost | MIT. No paid tier and no per-message fee. Your provider bills you for the messages you send. |
 | What a live send needs | Your own provider account and a sender that account is allowed to use: a phone number, a short code, an alphanumeric sender ID where the country allows it, or a number pool such as a Twilio Messaging Service. For tests, the `memory()` adapter needs no account and sends nothing. |
-| What it isn't | An SMS provider or carrier. It has no hosted service and never relays messages itself. |
+| What it isn't | An SMS provider or carrier. The library calls your provider directly. OpenCore operates no hosted SMS relay. |
 
 {/* unreleased: remove when sms-sdk#6 ships */}
 :::note[Coming in the next release, 0.2.0]
-Version 0.2.0 adds `sms.getMessage()` for delivery-status lookups and `parseSmsWebhooks()` for Bandwidth and Sinch requests that carry several events. Track it in [the release PR](https://github.com/opencoredev/sms-sdk/pull/6).
+Version 0.2.0 adds `sms.getMessage()` for delivery-status lookups and `parseSmsWebhooks()` for Bandwidth and Sinch requests that carry several events. On 0.1.1, `parseSmsWebhook()` handles one event per request. Track it in [the release PR](https://github.com/opencoredev/sms-sdk/pull/6).
 :::
 
 ## Why it exists
@@ -38,7 +38,7 @@ Each adapter relies on provider facts: endpoints, error codes, signature schemes
 
 ## Who builds it
 
-SMS SDK is built by [OpenCore](https://github.com/opencoredev) and maintained by [Leo](https://leodev.cv). The code is MIT licensed and lives at [github.com/opencoredev/sms-sdk](https://github.com/opencoredev/sms-sdk). There is no paid tier and no hosted service: the library talks directly to the providers you configure, with your own accounts.
+SMS SDK is built by [OpenCore](https://github.com/opencoredev) and maintained by [Leo](https://leodev.cv). The code lives at [github.com/opencoredev/sms-sdk](https://github.com/opencoredev/sms-sdk).
 
 SMS SDK is not affiliated with or endorsed by Twilio, Telnyx, Plivo, Vonage, Bandwidth, or Sinch. Their names identify the services the adapters connect to.
 
