@@ -46,6 +46,16 @@ describe("sms.getMessage", () => {
     await expect(sms.getMessage("missing")).resolves.toBeUndefined();
   });
 
+  test("returns undefined when only a different adapter has the message ID", async () => {
+    const primary = memory({ name: "primary" });
+    const backup = memory({ name: "backup" });
+    const sms = createSmsClient({ adapters: [primary, backup] });
+    const { providerId } = await sms.send(message);
+
+    await expect(sms.getMessage(providerId, { adapter: "backup" })).resolves.toBeUndefined();
+    await expect(sms.getMessage(providerId, { adapter: "primary" })).resolves.toMatchObject({ provider: "primary" });
+  });
+
   test("throws MessageLookupError when the provider cannot answer, and it is never resend-safe", async () => {
     const mock = mockFetch({ status: 503, body: { message: "Service Unavailable" } });
     const sms = createSmsClient({ adapters: [twilio({ accountSid: TWILIO_SID, authToken: "t", fetch: mock.fetch })] });
