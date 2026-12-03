@@ -752,7 +752,21 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
       options.io.stderr("error: --body - requires stdin input");
       return 2;
     }
-    const streamed = await readBoundedStreamText(options.stdin, MAX_RESPONSE_BYTES);
+    let streamed: string | undefined;
+    try {
+      streamed = await readBoundedStreamText(options.stdin, MAX_RESPONSE_BYTES);
+    } catch (error) {
+      const readError = new WebhookPayloadError(
+        `Could not read the ${provider} webhook body from stdin.`,
+        { provider, reason: "body_unreadable", cause: error },
+      );
+      if (json) {
+        options.io.stdout(JSON.stringify({ ok: false, error: readError.toJSON() }, null, 2));
+      } else {
+        options.io.stderr(`[fail] ${readError.code}: ${readError.message}`);
+      }
+      return 1;
+    }
     if (streamed === undefined) {
       const sizeError = new WebhookPayloadError(
         `The ${provider} webhook body exceeded ${MAX_RESPONSE_BYTES} bytes.`,
@@ -955,8 +969,13 @@ async function runMcp(argv: readonly string[], options: CliOptions): Promise<Doc
     ((chunk: string) => {
       options.io.stdout(chunk.replace(/\n$/, ""));
     });
-  await serveSmsMcpStdio(server, { input: options.stdin, write });
-  return 0;
+  try {
+    await serveSmsMcpStdio(server, { input: options.stdin, write });
+    return 0;
+  } catch (error) {
+    options.io.stderr(`error: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
 }
 
 function displaySender(value: string): string {

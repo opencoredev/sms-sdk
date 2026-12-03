@@ -1,7 +1,22 @@
 #!/usr/bin/env node
 import { runCli } from "./index.js";
 
+let stdoutError: Error | undefined;
+let activeWriteReject: ((error: Error) => void) | undefined;
+
+// Keep a stream-level listener active across the entire session because Node
+// invokes write(chunk, cb) before emitting the stream's "error" event.
+process.stdout.on("error", (error: Error) => {
+  stdoutError ??= error;
+  const reject = activeWriteReject;
+  activeWriteReject = undefined;
+  reject?.(error);
+});
+
 function writeWithBackpressure(chunk: string): Promise<void> {
+  if (stdoutError !== undefined) {
+    return Promise.reject(stdoutError);
+  }
   return new Promise<void>((resolve, reject) => {
     let settled = false;
     let writeDone = false;
@@ -9,6 +24,12 @@ function writeWithBackpressure(chunk: string): Promise<void> {
     let drained = false;
     let checkingBackpressure = true;
 
+    const cleanup = (): void => {
+      process.stdout.off("drain", onDrain);
+      if (activeWriteReject === onStreamError) {
+        activeWriteReject = undefined;
+      }
+    };
     const finish = (error?: Error | null): void => {
       if (settled) {
         return;
@@ -25,19 +46,15 @@ function writeWithBackpressure(chunk: string): Promise<void> {
         resolve();
       }
     };
-    const onError = (error: Error): void => {
+    const onStreamError = (error: Error): void => {
       finish(error);
     };
     const onDrain = (): void => {
       drained = true;
       finish();
     };
-    const cleanup = (): void => {
-      process.stdout.off("error", onError);
-      process.stdout.off("drain", onDrain);
-    };
 
-    process.stdout.once("error", onError);
+    activeWriteReject = onStreamError;
     const ok = process.stdout.write(chunk, (error) => {
       writeDone = true;
       if (error) {
@@ -55,14 +72,19 @@ function writeWithBackpressure(chunk: string): Promise<void> {
   });
 }
 
-const exitCode = await runCli({
-  argv: process.argv.slice(2),
-  env: process.env,
-  stdin: process.stdin,
-  io: {
-    stdout: (line) => process.stdout.write(`${line}\n`),
-    stderr: (line) => process.stderr.write(`${line}\n`),
-    writeRaw: writeWithBackpressure,
-  },
-});
-process.exitCode = exitCode;
+try {
+  const exitCode = await runCli({
+    argv: process.argv.slice(2),
+    env: process.env,
+    stdin: process.stdin,
+    io: {
+      stdout: (line) => process.stdout.write(`${line}\n`),
+      stderr: (line) => process.stderr.write(`${line}\n`),
+      writeRaw: writeWithBackpressure,
+    },
+  });
+  process.exitCode = exitCode;
+} catch (error) {
+  process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.exitCode = 1;
+}

@@ -105,24 +105,54 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
   let discarding = false;
   let writeChain: Promise<void> = Promise.resolve();
   let pendingWrites = 0;
-  const capacityWaiters: Array<() => void> = [];
+  const writeSlotWaiters: Array<(acquired: boolean) => void> = [];
+  const readCapacityWaiters: Array<() => void> = [];
   const transportState: { writeError: { readonly value: unknown } | undefined } = { writeError: undefined };
   let onFatalWake: (() => void) | undefined;
+  let onDrainComplete: (() => void) | undefined;
 
-  const notifyOutputCapacity = (): void => {
-    if (transportState.writeError === undefined && pendingWrites >= maxPendingWrites) {
+  const notifyCapacity = (): void => {
+    if (transportState.writeError !== undefined) {
+      for (const resolve of writeSlotWaiters.splice(0, writeSlotWaiters.length)) {
+        resolve(false);
+      }
+      for (const wake of readCapacityWaiters.splice(0, readCapacityWaiters.length)) {
+        wake();
+      }
       return;
     }
-    const waiters = capacityWaiters.splice(0, capacityWaiters.length);
-    for (const wake of waiters) {
-      wake();
+    // Hand freed output slots directly to waiting writers in FIFO order, claiming
+    // pendingWrites synchronously in the same turn so concurrent writers never
+    // claim the same slot.
+    while (pendingWrites < maxPendingWrites && writeSlotWaiters.length > 0) {
+      pendingWrites += 1;
+      const grant = writeSlotWaiters.shift();
+      grant?.(true);
+    }
+    if (pendingWrites < maxPendingWrites && readCapacityWaiters.length > 0) {
+      for (const wake of readCapacityWaiters.splice(0, readCapacityWaiters.length)) {
+        wake();
+      }
     }
   };
 
-  const waitForOutputCapacity = async (): Promise<void> => {
+  const acquireWriteSlot = (): Promise<boolean> => {
+    if (transportState.writeError !== undefined) {
+      return Promise.resolve(false);
+    }
+    if (pendingWrites < maxPendingWrites) {
+      pendingWrites += 1;
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      writeSlotWaiters.push(resolve);
+    });
+  };
+
+  const waitForReadCapacity = async (): Promise<void> => {
     while (pendingWrites >= maxPendingWrites && transportState.writeError === undefined) {
       await new Promise<void>((resolve) => {
-        capacityWaiters.push(resolve);
+        readCapacityWaiters.push(resolve);
       });
     }
   };
@@ -141,10 +171,13 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     }
     controllers.clear();
     activeIds.clear();
-    notifyOutputCapacity();
+    notifyCapacity();
     const wake = onFatalWake;
     onFatalWake = undefined;
     wake?.();
+    const drain = onDrainComplete;
+    onDrainComplete = undefined;
+    drain?.();
   };
 
   const tooLarge = (text: string): boolean =>
@@ -156,31 +189,24 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     }
   };
 
-  const serializeSingleFrame = (id: JsonRpcId, response: Record<string, unknown>): string => {
+  const encodeJsonRpcObject = (id: JsonRpcId | null, response: Record<string, unknown>): string => {
     try {
-      return `${JSON.stringify(response)}\n`;
+      const encoded = JSON.stringify(response);
+      if (typeof encoded === "string" && encoded.startsWith("{")) {
+        return encoded;
+      }
     } catch {
-      return `${JSON.stringify(jsonRpcError(id, JSON_RPC_ERROR_CODES.internalError, "Internal error"))}\n`;
+      // Fall through to -32603.
     }
+    return JSON.stringify(jsonRpcError(id, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
   };
+
+  const serializeSingleFrame = (id: JsonRpcId, response: Record<string, unknown>): string =>
+    `${encodeJsonRpcObject(id, response)}\n`;
 
   const serializeBatchFrame = (
     entries: readonly { readonly response: Record<string, unknown>; readonly fallbackId: JsonRpcId | null }[],
-  ): string => {
-    try {
-      return `${JSON.stringify(entries.map((entry) => entry.response))}\n`;
-    } catch {
-      const safe = entries.map((entry) => {
-        try {
-          JSON.stringify(entry.response);
-          return entry.response;
-        } catch {
-          return jsonRpcError(entry.fallbackId, JSON_RPC_ERROR_CODES.internalError, "Internal error");
-        }
-      });
-      return `${JSON.stringify(safe)}\n`;
-    }
-  };
+  ): string => `[${entries.map((entry) => encodeJsonRpcObject(entry.fallbackId, entry.response)).join(",")}]\n`;
 
   const enqueueWrite = (serialize: () => string, ownedKeys: readonly string[] = []): Promise<void> => {
     const runWithSlot = (): Promise<void> => {
@@ -189,7 +215,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         frame = serialize();
       } catch {
         pendingWrites -= 1;
-        notifyOutputCapacity();
+        notifyCapacity();
         releaseIds(ownedKeys);
         return Promise.resolve();
       }
@@ -206,7 +232,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         })
         .finally(() => {
           pendingWrites -= 1;
-          notifyOutputCapacity();
+          notifyCapacity();
           releaseIds(ownedKeys);
         });
       writeChain = next;
@@ -221,15 +247,13 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       pendingWrites += 1;
       return runWithSlot();
     }
-    return (async () => {
-      await waitForOutputCapacity();
-      if (transportState.writeError !== undefined) {
+    return acquireWriteSlot().then((acquired) => {
+      if (!acquired) {
         releaseIds(ownedKeys);
         return;
       }
-      pendingWrites += 1;
-      await runWithSlot();
-    })();
+      return runWithSlot();
+    });
   };
 
   const send = (message: unknown): Promise<void> => enqueueWrite(() => `${JSON.stringify(message)}\n`);
@@ -287,6 +311,11 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         } finally {
           pending.delete(task);
           pump();
+          if (pending.size === 0 && queue.length === 0 && onDrainComplete !== undefined) {
+            const done = onDrainComplete;
+            onDrainComplete = undefined;
+            done();
+          }
         }
       })();
       pending.add(task);
@@ -538,7 +567,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     });
 
   for (;;) {
-    await waitForOutputCapacity();
+    await waitForReadCapacity();
     if (transportState.writeError !== undefined) {
       if (typeof iterator.return === "function") {
         void Promise.resolve()
@@ -575,7 +604,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       if (discarding) {
         discarding = false;
       } else {
-        await waitForOutputCapacity();
+        await waitForReadCapacity();
         if (transportState.writeError !== undefined) {
           break;
         }
@@ -593,7 +622,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     }
     if (tooLarge(buffer)) {
       if (!discarding) {
-        await waitForOutputCapacity();
+        await waitForReadCapacity();
         if (transportState.writeError === undefined) {
           void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
         }
@@ -612,27 +641,19 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
 
   buffer += decoder.decode();
   if (!discarding && readFailure === undefined) {
-    await waitForOutputCapacity();
+    await waitForReadCapacity();
     if (currentWriteError() === undefined) {
       accept(buffer);
     }
   }
 
-  while (pending.size > 0 && currentWriteError() === undefined) {
+  if (pending.size > 0 && currentWriteError() === undefined) {
     await new Promise<void>((resolve) => {
       if (pending.size === 0 || currentWriteError() !== undefined) {
         resolve();
         return;
       }
-      let settled = false;
-      const done = (): void => {
-        if (settled) return;
-        settled = true;
-        onFatalWake = undefined;
-        resolve();
-      };
-      onFatalWake = done;
-      void Promise.race(pending).then(done, done);
+      onDrainComplete = resolve;
     });
   }
   const drainFailure = currentWriteError();

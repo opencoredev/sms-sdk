@@ -954,4 +954,157 @@ describe("MCP round-2 hardening regressions", () => {
     expect(budgetFrames.map((f) => f.id)).toEqual([2, 1]);
     expect(serialized).toBe(1);
   });
+
+  test("hands off stdio output slots atomically, serializes batch siblings once, handles undefined toJSON, parses Accept params after q, and isolates HTTP custom server faults", async () => {
+    // 1. Atomic output slot handoff: only 1 waiting worker claims the 1 freed slot.
+    let finishHandlers!: () => void;
+    const handlersGate = new Promise<void>((resolve) => {
+      finishHandlers = resolve;
+    });
+    const writeGates = Array.from({ length: 6 }, () => {
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { promise, release };
+    });
+    const serializedIds: number[] = [];
+    let writeIdx = 0;
+    const slotOp = serveSmsMcpStdio(
+      {
+        async handle(msg) {
+          const id = (msg as { id: number }).id;
+          await handlersGate;
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              toJSON() {
+                serializedIds.push(id);
+                return {};
+              },
+            },
+          };
+        },
+      },
+      {
+        maxInFlight: 3,
+        maxQueued: 0,
+        input: (async function* () {
+          yield [1, 2, 3].map((id) => JSON.stringify({ jsonrpc: "2.0", id, method: "ping" }) + "\n").join("") +
+            "x\nx\nx\n";
+        })(),
+        write: () => {
+          const gate = writeGates[writeIdx];
+          writeIdx += 1;
+          return gate?.promise;
+        },
+      },
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    finishHandlers();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(serializedIds).toEqual([]);
+    writeGates[0]?.release();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(serializedIds).toEqual([1]);
+    for (const gate of writeGates) gate.release();
+    await slotOp;
+
+    // 2. Single-pass batch serialization + undefined toJSON -> -32603.
+    let readOnceCalls = 0;
+    const singlePassFrames: string[] = [];
+    await serveSmsMcpStdio(
+      {
+        async handle(msg) {
+          const id = (msg as { id: number }).id;
+          if (id === 1) {
+            return {
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                toJSON() {
+                  readOnceCalls += 1;
+                  if (readOnceCalls > 1) throw new Error("read twice");
+                  return { ok: true };
+                },
+              },
+            };
+          }
+          if (id === 2) {
+            return { jsonrpc: "2.0", id: 2, result: { bad: 1n } };
+          }
+          return {
+            jsonrpc: "2.0",
+            id,
+            toJSON() {
+              return undefined;
+            },
+          };
+        },
+      },
+      {
+        input: (async function* () {
+          yield '[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]\n';
+          yield '{"jsonrpc":"2.0","id":3,"method":"ping"}\n';
+        })(),
+        write: (line) => {
+          singlePassFrames.push(line);
+        },
+      },
+    );
+    expect(readOnceCalls).toBe(1);
+    expect(JSON.parse(singlePassFrames[0] ?? "[]")).toEqual([
+      { jsonrpc: "2.0", id: 1, result: { ok: true } },
+      { jsonrpc: "2.0", id: 2, error: { code: -32603, message: "Internal error" } },
+    ]);
+    expect(JSON.parse(singlePassFrames[1] ?? "{}")).toEqual({
+      jsonrpc: "2.0",
+      id: 3,
+      error: { code: -32603, message: "Internal error" },
+    });
+
+    // 3. HTTP Accept parameters after `q` and malformed tokens after `q`.
+    const stdServer = createSmsMcpServer(createSmsClient({ adapters: [memory()] }));
+    const stdHttp = createSmsMcpHttpHandler(stdServer, { authorize: () => true });
+    for (const accept of [
+      "application/json;q=1;charset=iso-8859-1, text/event-stream;q=0.5",
+      "application/json;q=1;bogus, text/event-stream;q=0.5",
+    ]) {
+      const res = await stdHttp(
+        new Request("https://mcp.example.com", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        }),
+      );
+      expect(res.headers.get("content-type")).toBe("text/event-stream");
+    }
+
+    // 4. HTTP custom handler rejection and non-serializable output -> -32603 in both JSON and SSE.
+    for (const accept of ["application/json", "text/event-stream"]) {
+      for (const mode of ["reject", "serialize"] as const) {
+        const customHttp = createSmsMcpHttpHandler(
+          {
+            async handle() {
+              if (mode === "reject") throw new Error("boom");
+              return { jsonrpc: "2.0", id: 42, result: { bad: 1n } };
+            },
+          },
+          { authorize: () => true },
+        );
+        const res = await customHttp(
+          new Request("https://mcp.example.com", {
+            method: "POST",
+            headers: { "content-type": "application/json", accept },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 42, method: "ping" }),
+          }),
+        );
+        expect(res.status).toBe(200);
+        const text = await res.text();
+        expect(text).toContain("-32603");
+        expect(text).toContain('"id":42');
+      }
+    }
+  });
 });

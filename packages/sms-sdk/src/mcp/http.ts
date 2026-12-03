@@ -1,10 +1,12 @@
 import { ConfigurationError } from "../core/errors.js";
 import { isRecord, readBoundedText } from "../core/http.js";
 import {
+  classifyJsonRpcEnvelope,
   isSupportedMcpProtocolVersion,
   JSON_RPC_ERROR_CODES,
   jsonRpcError,
   requireIntegerOption,
+  type JsonRpcId,
   type SmsMcpResponse,
   type SmsMcpServer,
 } from "./server.js";
@@ -26,8 +28,38 @@ export type SmsMcpHttpOptions = {
   readonly maxBodyBytes?: number;
 };
 
-function jsonResponse(status: number, body: SmsMcpResponse): Response {
-  return new Response(JSON.stringify(body), {
+function safeEncodeJsonRpcObject(message: unknown, fallbackId: JsonRpcId | null): string {
+  if (isRecord(message)) {
+    try {
+      const encoded = JSON.stringify(message);
+      if (typeof encoded === "string" && encoded.startsWith("{")) {
+        return encoded;
+      }
+    } catch {
+      // Fall through to -32603.
+    }
+  }
+  let safeId: JsonRpcId | null = fallbackId;
+  if (isRecord(message)) {
+    try {
+      if (Object.hasOwn(message, "id")) {
+        const rawId = message["id"];
+        if (typeof rawId === "string" || (typeof rawId === "number" && Number.isSafeInteger(rawId))) {
+          safeId = rawId;
+        }
+      }
+    } catch {
+      // Keep fallbackId.
+    }
+  }
+  return JSON.stringify(jsonRpcError(safeId, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
+}
+
+function jsonResponse(status: number, body: SmsMcpResponse, fallbackId: JsonRpcId | null = null): Response {
+  const payload = Array.isArray(body)
+    ? `[${body.map((item) => safeEncodeJsonRpcObject(item, null)).join(",")}]`
+    : safeEncodeJsonRpcObject(body, fallbackId);
+  return new Response(payload, {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
@@ -36,9 +68,12 @@ function jsonResponse(status: number, body: SmsMcpResponse): Response {
   });
 }
 
-function sseResponse(body: SmsMcpResponse): Response {
-  const messages: readonly Record<string, unknown>[] = Array.isArray(body) ? body : [body];
-  const events = messages.map((message) => `event: message\ndata: ${JSON.stringify(message)}\n\n`).join("");
+function sseResponse(body: SmsMcpResponse, fallbackId: JsonRpcId | null = null): Response {
+  const messages: readonly unknown[] = Array.isArray(body) ? body : [body];
+  const itemFallback = Array.isArray(body) ? null : fallbackId;
+  const events = messages
+    .map((message) => `event: message\ndata: ${safeEncodeJsonRpcObject(message, itemFallback)}\n\n`)
+    .join("");
   return new Response(events, {
     status: 200,
     headers: {
@@ -46,6 +81,26 @@ function sseResponse(body: SmsMcpResponse): Response {
       "cache-control": "no-store",
     },
   });
+}
+
+function internalErrorForIncoming(message: unknown): SmsMcpResponse {
+  if (Array.isArray(message)) {
+    const errors: Record<string, unknown>[] = [];
+    for (const item of message) {
+      const envelope = classifyJsonRpcEnvelope(item);
+      if (envelope.kind === "request") {
+        errors.push(jsonRpcError(envelope.id, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
+      } else if (envelope.kind === "invalid") {
+        errors.push(jsonRpcError(envelope.id, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
+      }
+    }
+    return errors.length > 0
+      ? errors
+      : jsonRpcError(null, JSON_RPC_ERROR_CODES.internalError, "Internal error");
+  }
+  const envelope = classifyJsonRpcEnvelope(message);
+  const id = envelope.kind === "request" || envelope.kind === "invalid" ? envelope.id : null;
+  return jsonRpcError(id, JSON_RPC_ERROR_CODES.internalError, "Internal error");
 }
 
 function parseMediaTypeEssence(header: string | null): string {
@@ -158,6 +213,7 @@ function parseAcceptRanges(header: string): readonly MediaRange[] {
 
     const params = new Map<string, string>();
     let q = 1;
+    let hasQ = false;
     let valid = true;
     for (let i = 1; i < segments.length; i += 1) {
       const param = (segments[i] ?? "").trim();
@@ -176,13 +232,14 @@ function parseAcceptRanges(header: string): readonly MediaRange[] {
       }
       const rawValue = param.slice(eq + 1).trim();
       if (key === "q") {
-        if (!RFC_QVALUE.test(rawValue)) {
+        if (hasQ || !RFC_QVALUE.test(rawValue)) {
           valid = false;
           break;
         }
         q = Number(rawValue);
-        // RFC 9110 §12.5.1: parameters after `q` are accept-ext, not media-type parameters.
-        break;
+        hasQ = true;
+        // RFC 9110 §12.5.1: continue parsing remaining parameters regardless of `q` order.
+        continue;
       }
       const parsedValue = unquoteParamValue(rawValue);
       if (parsedValue === undefined) {
@@ -371,11 +428,25 @@ export function createSmsMcpHttpHandler(
       );
     }
 
-    const response = await server.handle(message, { signal: request.signal });
+    const singleFallbackId: JsonRpcId | null = (() => {
+      if (Array.isArray(message)) return null;
+      const envelope = classifyJsonRpcEnvelope(message);
+      return envelope.kind === "request" || envelope.kind === "invalid" ? envelope.id : null;
+    })();
+
+    let response: SmsMcpResponse | undefined;
+    try {
+      response = await server.handle(message, { signal: request.signal });
+    } catch {
+      const fallback = internalErrorForIncoming(message);
+      return format === "sse" ? sseResponse(fallback, singleFallbackId) : jsonResponse(200, fallback, singleFallbackId);
+    }
     if (response === undefined) {
       return new Response(null, { status: 202 });
     }
 
-    return format === "sse" ? sseResponse(response) : jsonResponse(200, response);
+    return format === "sse"
+      ? sseResponse(response, singleFallbackId)
+      : jsonResponse(200, response, singleFallbackId);
   };
 }

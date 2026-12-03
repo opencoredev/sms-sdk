@@ -484,4 +484,33 @@ describe("sms-sdk CLI hardening", () => {
       expect(row.optionalEnv.filter((name) => authVars.has(name))).toEqual([]);
     }
   });
+
+  test("catches sync and async stdin read errors in webhooks verify --body - with exit 1", async () => {
+    for (const mode of ["sync", "async"] as const) {
+      const out: string[] = [];
+      const err: string[] = [];
+      const readErr = new Error("stdin EIO");
+      const brokenStdin: AsyncIterable<string> = {
+        [Symbol.asyncIterator]() {
+          return {
+            next() {
+              if (mode === "sync") throw readErr;
+              return Promise.reject(readErr);
+            },
+          };
+        },
+      };
+      const code = await runCli({
+        argv: ["webhooks", "verify", "--provider", "twilio", "--body", "-", "--json"],
+        env: {},
+        stdin: brokenStdin,
+        io: { stdout: (line) => out.push(line), stderr: (line) => err.push(line) },
+      });
+      expect(code).toBe(1);
+      expect(JSON.parse(out.join("\n"))).toMatchObject({
+        ok: false,
+        error: { code: "webhook_payload", reason: "body_unreadable" },
+      });
+    }
+  });
 });
