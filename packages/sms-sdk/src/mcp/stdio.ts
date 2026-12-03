@@ -11,23 +11,42 @@ import {
   type SmsMcpServer,
 } from "./server.js";
 
-/**
- * Minimal structural subset of a Node/Bun writable stream (such as
- * `process.stdout`) accepted by {@link createStdioLineWriter}.
- */
-export type StdioWritableStream = {
+type StdioWritableStreamBase = {
   write(chunk: string, callback?: (error?: Error | null) => void): boolean;
-  on(event: "error", listener: (error: Error) => void): unknown;
-  once(event: "drain", listener: () => void): unknown;
-  off?: {
-    (event: "drain", listener: () => void): unknown;
+  on: {
     (event: "error", listener: (error: Error) => void): unknown;
+    (event: "close", listener: () => void): unknown;
   };
-  removeListener?: {
+  once(event: "drain", listener: () => void): unknown;
+  readonly destroyed?: boolean;
+  readonly closed?: boolean;
+  readonly writableEnded?: boolean;
+  readonly writableFinished?: boolean;
+};
+
+type StdioWritableStreamOff = {
+  off: {
     (event: "drain", listener: () => void): unknown;
+    (event: "close", listener: () => void): unknown;
     (event: "error", listener: (error: Error) => void): unknown;
   };
 };
+
+type StdioWritableStreamRemoveListener = {
+  removeListener: {
+    (event: "drain", listener: () => void): unknown;
+    (event: "close", listener: () => void): unknown;
+    (event: "error", listener: (error: Error) => void): unknown;
+  };
+};
+
+/**
+ * Minimal structural subset of a Node/Bun writable stream (such as
+ * `process.stdout`) accepted by {@link createStdioLineWriter}. Requires either
+ * `off` or `removeListener` so listeners can be detached cleanly.
+ */
+export type StdioWritableStream = StdioWritableStreamBase &
+  (StdioWritableStreamOff | StdioWritableStreamRemoveListener);
 
 /** Options for {@link createStdioLineWriter}. */
 export type StdioLineWriterOptions = {
@@ -43,7 +62,7 @@ export type StdioLineWriterOptions = {
  * {@link createStdioLineWriter} for {@link serveSmsMcpStdio}.
  */
 export type StdioLineWriter = ((line: string) => Promise<void>) & {
-  /** Detaches the stream `"error"` listener attached by this writer. */
+  /** Detaches stream listeners once any pending write errors have cleared. */
   readonly dispose: () => void;
   /** First terminal stream or write error observed by this writer, if any. */
   readonly error: () => Error | undefined;
@@ -54,27 +73,45 @@ function toStreamError(value: unknown): Error {
 }
 
 function detachDrainListener(stream: StdioWritableStream, listener: () => void): void {
-  if (typeof stream.off === "function") {
+  if ("off" in stream && typeof stream.off === "function") {
     stream.off("drain", listener);
-  } else if (typeof stream.removeListener === "function") {
+  } else if ("removeListener" in stream && typeof stream.removeListener === "function") {
     stream.removeListener("drain", listener);
   }
 }
 
+function detachCloseListener(stream: StdioWritableStream, listener: () => void): void {
+  if ("off" in stream && typeof stream.off === "function") {
+    stream.off("close", listener);
+  } else if ("removeListener" in stream && typeof stream.removeListener === "function") {
+    stream.removeListener("close", listener);
+  }
+}
+
 function detachErrorListener(stream: StdioWritableStream, listener: (error: Error) => void): void {
-  if (typeof stream.off === "function") {
+  if ("off" in stream && typeof stream.off === "function") {
     stream.off("error", listener);
-  } else if (typeof stream.removeListener === "function") {
+  } else if ("removeListener" in stream && typeof stream.removeListener === "function") {
     stream.removeListener("error", listener);
   }
+}
+
+function isWritableClosed(stream: StdioWritableStream): boolean {
+  return (
+    stream.destroyed === true ||
+    stream.closed === true ||
+    stream.writableEnded === true ||
+    stream.writableFinished === true
+  );
 }
 
 /**
  * Wraps a Node/Bun writable stream (such as `process.stdout`) into a
  * backpressure-aware `write` callback for {@link serveSmsMcpStdio}. Waits for
  * both the write callback and `"drain"` when `stream.write` returns `false`,
- * attaches a stream `"error"` listener so `EPIPE` rejects pending and future
- * writes cleanly, and exposes `dispose()` to detach the listener when done.
+ * treats premature `"close"` as a terminal write failure, keeps the `"error"`
+ * listener attached until pending write callbacks and queued Node `"error"`
+ * events have cleared, and exposes `dispose()` to detach cleanly.
  */
 export function createStdioLineWriter(
   stream: StdioWritableStream,
@@ -84,9 +121,13 @@ export function createStdioLineWriter(
     !isRecord(stream) ||
     typeof stream.write !== "function" ||
     typeof stream.on !== "function" ||
-    typeof stream.once !== "function"
+    typeof stream.once !== "function" ||
+    (typeof (stream as { off?: unknown }).off !== "function" &&
+      typeof (stream as { removeListener?: unknown }).removeListener !== "function")
   ) {
-    throw new ConfigurationError("createStdioLineWriter requires a writable stream with write, on, and once methods.");
+    throw new ConfigurationError(
+      "createStdioLineWriter requires a writable stream with write, on, once, and off or removeListener methods.",
+    );
   }
   if (options !== undefined && !isRecord(options)) {
     throw new ConfigurationError("createStdioLineWriter options must be an object.");
@@ -98,7 +139,44 @@ export function createStdioLineWriter(
 
   let terminalError: Error | undefined;
   let disposed = false;
+  let streamClosed = isWritableClosed(stream);
+  let emittedClose = stream.closed === true;
+  let listenersAttached = true;
+  let outstandingCallbacks = 0;
+  let pendingErrorEmissions = 0;
+  let fallbackDetachTimer: ReturnType<typeof setTimeout> | undefined;
   const pendingRejects = new Set<(error: Error) => void>();
+
+  const clearFallbackTimer = (): void => {
+    if (fallbackDetachTimer !== undefined) {
+      clearTimeout(fallbackDetachTimer);
+      fallbackDetachTimer = undefined;
+    }
+  };
+
+  const detachStreamListenersIfReady = (): void => {
+    if (!disposed || !listenersAttached) {
+      return;
+    }
+    if (!emittedClose && (outstandingCallbacks > 0 || pendingErrorEmissions > 0)) {
+      return;
+    }
+    listenersAttached = false;
+    clearFallbackTimer();
+    detachErrorListener(stream, onStreamError);
+    detachCloseListener(stream, onStreamClose);
+  };
+
+  const scheduleFallbackDetach = (): void => {
+    clearFallbackTimer();
+    fallbackDetachTimer = setTimeout(() => {
+      fallbackDetachTimer = undefined;
+      pendingErrorEmissions = 0;
+      detachStreamListenersIfReady();
+    }, 0);
+    // Do not keep the runtime alive solely to clear a deferred error guard.
+    (fallbackDetachTimer as { unref?: () => void }).unref?.();
+  };
 
   const recordError = (rawError: unknown): Error => {
     const error = toStreamError(rawError);
@@ -120,11 +198,29 @@ export function createStdioLineWriter(
   };
 
   const onStreamError = (error: Error): void => {
+    if (pendingErrorEmissions > 0) {
+      pendingErrorEmissions -= 1;
+      if (pendingErrorEmissions === 0) {
+        clearFallbackTimer();
+      }
+    }
     recordError(error);
+    detachStreamListenersIfReady();
   };
-  // Keep a stream-level listener active because Node invokes write(chunk, cb)
-  // before emitting the stream's "error" event and can emit errors between writes.
+
+  const onStreamClose = (): void => {
+    emittedClose = true;
+    streamClosed = true;
+    if (pendingRejects.size > 0) {
+      recordError(new Error("Writable stream closed before write completed."));
+    }
+    detachStreamListenersIfReady();
+  };
+
+  // Keep stream-level listeners active because Node invokes write(chunk, cb)
+  // before emitting the stream's "error" event and can close without draining.
   stream.on("error", onStreamError);
+  stream.on("close", onStreamClose);
 
   const writeLine = (chunk: string): Promise<void> => {
     if (terminalError !== undefined) {
@@ -132,6 +228,10 @@ export function createStdioLineWriter(
     }
     if (disposed) {
       return Promise.reject(new Error("Stdio line writer has been disposed."));
+    }
+    if (streamClosed || isWritableClosed(stream)) {
+      streamClosed = true;
+      return Promise.reject(recordError(new Error("Writable stream is closed.")));
     }
     return new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -171,23 +271,44 @@ export function createStdioLineWriter(
       };
 
       pendingRejects.add(onPendingError);
+      outstandingCallbacks += 1;
+      let callbackSettled = false;
       let ok = false;
       try {
         ok = stream.write(chunk, (error) => {
+          if (!callbackSettled) {
+            callbackSettled = true;
+            outstandingCallbacks = Math.max(0, outstandingCallbacks - 1);
+          }
           writeDone = true;
           if (error) {
+            // Node frequently emits the matching stream "error" event on nextTick
+            // after invoking the write callback; hold the error listener across it.
+            pendingErrorEmissions += 1;
+            scheduleFallbackDetach();
             finish(recordError(error));
           } else if (!checkingBackpressure) {
             finish();
           }
+          detachStreamListenersIfReady();
         });
       } catch (thrown) {
+        if (!callbackSettled) {
+          callbackSettled = true;
+          outstandingCallbacks = Math.max(0, outstandingCallbacks - 1);
+        }
         checkingBackpressure = false;
         finish(recordError(thrown));
+        detachStreamListenersIfReady();
         return;
       }
       checkingBackpressure = false;
       if (!settled && !ok) {
+        if (streamClosed || isWritableClosed(stream)) {
+          streamClosed = true;
+          finish(recordError(new Error("Writable stream closed before write completed.")));
+          return;
+        }
         needDrain = true;
         stream.once("drain", onDrain);
       }
@@ -201,13 +322,13 @@ export function createStdioLineWriter(
         return;
       }
       disposed = true;
-      detachErrorListener(stream, onStreamError);
       const disposedError = new Error("Stdio line writer has been disposed.");
       const active = [...pendingRejects];
       pendingRejects.clear();
       for (const rejectPending of active) {
         rejectPending(disposedError);
       }
+      detachStreamListenersIfReady();
     },
     error: (): Error | undefined => terminalError,
   });

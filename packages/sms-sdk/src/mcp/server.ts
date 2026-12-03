@@ -297,7 +297,7 @@ export function requireIntegerOption(input: {
   readonly min: number;
   readonly name: string;
 }): number {
-  const value = input.value ?? input.fallback;
+  const value = input.value === undefined ? input.fallback : input.value;
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < input.min) {
     throw new ConfigurationError(`${input.name} must be a safe integer of at least ${input.min}.`);
   }

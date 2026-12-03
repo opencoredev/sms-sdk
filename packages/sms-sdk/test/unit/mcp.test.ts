@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Writable } from "node:stream";
 import { ConfigurationError, createSmsClient } from "../../src/index.js";
 import {
   createSmsMcpHttpHandler,
@@ -1686,6 +1687,12 @@ describe("MCP round-2 hardening regressions", () => {
     expect(() =>
       createSmsMcpHttpHandler(realServer, { authorize: () => true, maxBatchConcurrency: 101 }),
     ).toThrow(ConfigurationError);
+    expect(() =>
+      createSmsMcpHttpHandler(realServer, {
+        authorize: () => true,
+        maxBatchConcurrency: null as unknown as number,
+      }),
+    ).toThrow(ConfigurationError);
 
     let active = 0;
     let maxActive = 0;
@@ -1724,12 +1731,63 @@ describe("MCP round-2 hardening regressions", () => {
     expect(body.map((entry) => entry.result.echoed)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
     expect(maxActive).toBeGreaterThan(1);
     expect(maxActive).toBeLessThanOrEqual(4);
+
+    // Aborting the request stops workers from starting queued batch items.
+    const ac = new AbortController();
+    const startedIds: number[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const abortHandler = createSmsMcpHttpHandler(
+      {
+        async handle(message) {
+          const req = message as { id: number };
+          startedIds.push(req.id);
+          if (req.id === 1) {
+            await firstGate;
+          }
+          return { jsonrpc: "2.0", id: req.id, result: {} };
+        },
+      },
+      { authorize: () => true, maxBatchConcurrency: 1 },
+    );
+    const pendingAbort = abortHandler(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        signal: ac.signal,
+        headers: {
+          "content-type": "application/json",
+          "mcp-protocol-version": "2025-03-26",
+        },
+        body: JSON.stringify([
+          { jsonrpc: "2.0", id: 1, method: "ping" },
+          { jsonrpc: "2.0", id: 2, method: "ping" },
+          { jsonrpc: "2.0", id: 3, method: "ping" },
+        ]),
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(startedIds).toEqual([1]);
+    ac.abort();
+    releaseFirst();
+    await pendingAbort;
+    expect(startedIds).toEqual([1]);
   });
 
-  test("createStdioLineWriter handles backpressure drain, stream errors, and dispose cleanup", async () => {
+  test("createStdioLineWriter handles backpressure drain, premature close, stream errors, and safe dispose", async () => {
     expect(() => createStdioLineWriter(null as unknown as StdioWritableStream)).toThrow(ConfigurationError);
+    // Stream missing both off and removeListener must be rejected.
+    expect(() =>
+      createStdioLineWriter({
+        write: () => true,
+        on: () => undefined,
+        once: () => undefined,
+      } as unknown as StdioWritableStream),
+    ).toThrow(ConfigurationError);
 
     const errorListeners = new Set<(error: Error) => void>();
+    const closeListeners = new Set<() => void>();
     const drainListeners = new Set<() => void>();
     const written: string[] = [];
     let nextOk = true;
@@ -1745,15 +1803,21 @@ describe("MCP round-2 hardening regressions", () => {
         cb?.(null);
         return true;
       },
-      on(_event, listener) {
-        errorListeners.add(listener);
+      on(event: "error" | "close", listener: ((error: Error) => void) | (() => void)) {
+        if (event === "error") {
+          errorListeners.add(listener as (error: Error) => void);
+        } else {
+          closeListeners.add(listener as () => void);
+        }
       },
       once(_event, listener) {
         drainListeners.add(listener);
       },
-      off(event, listener) {
+      off(event: "drain" | "close" | "error", listener: (() => void) | ((error: Error) => void)) {
         if (event === "drain") {
           drainListeners.delete(listener as () => void);
+        } else if (event === "close") {
+          closeListeners.delete(listener as () => void);
         } else {
           errorListeners.delete(listener as (error: Error) => void);
         }
@@ -1767,6 +1831,7 @@ describe("MCP round-2 hardening regressions", () => {
       },
     });
     expect(errorListeners.size).toBe(1);
+    expect(closeListeners.size).toBe(1);
 
     // Immediate write settles cleanly.
     await writer("line-1\n");
@@ -1805,14 +1870,72 @@ describe("MCP round-2 hardening regressions", () => {
     expect(writer.error()).toBe(epipe);
     expect(observedErrors).toEqual([epipe]);
 
+    // Finish the deferred callback from line-3 so dispose detaches cleanly.
+    deferCallback?.(null);
     writer.dispose();
     expect(errorListeners.size).toBe(0);
+    expect(closeListeners.size).toBe(0);
 
-    // Disposing a healthy writer detaches its listener and rejects future writes.
+    // Disposing a healthy writer detaches its listeners synchronously and rejects future writes.
     const writer2 = createStdioLineWriter(fakeStream);
     expect(errorListeners.size).toBe(1);
+    expect(closeListeners.size).toBe(1);
     writer2.dispose();
     expect(errorListeners.size).toBe(0);
+    expect(closeListeners.size).toBe(0);
     await expect(writer2("after-dispose\n")).rejects.toThrow("disposed");
+
+    // Premature close on a backpressured Writable rejects pending writes and detaches drain.
+    const closingWritable = new Writable({
+      highWaterMark: 1,
+      write(_chunk, _enc, cb) {
+        this.destroy();
+        cb(null);
+      },
+    });
+    const closeWriter = createStdioLineWriter(closingWritable);
+    await expect(closeWriter("12345\n")).rejects.toThrow("closed");
+    closeWriter.dispose();
+    expect(closingWritable.listenerCount("drain")).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(closingWritable.listenerCount("error")).toBe(0);
+    expect(closingWritable.listenerCount("close")).toBe(0);
+
+    // Already-destroyed Writable fails immediately without hanging.
+    const deadWriter = createStdioLineWriter(closingWritable);
+    await expect(deadWriter("more\n")).rejects.toThrow("closed");
+    deadWriter.dispose();
+
+    // Disposing in finally after a write callback error absorbs Node's queued 'error' event without crashing.
+    const epipeWritable = new Writable({
+      write(_chunk, _enc, cb) {
+        queueMicrotask(() => cb(Object.assign(new Error("write EPIPE"), { code: "EPIPE" })));
+      },
+    });
+    const epipeWriter = createStdioLineWriter(epipeWritable);
+    try {
+      await expect(epipeWriter("boom\n")).rejects.toThrow("EPIPE");
+    } finally {
+      epipeWriter.dispose();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(epipeWritable.listenerCount("error")).toBe(0);
+    expect(epipeWritable.listenerCount("close")).toBe(0);
+
+    // Disposing while a write callback is still pending also absorbs a late error without crashing.
+    let finishPending!: (err?: Error | null) => void;
+    const lateErrorWritable = new Writable({
+      write(_chunk, _enc, cb) {
+        finishPending = cb;
+      },
+    });
+    const lateWriter = createStdioLineWriter(lateErrorWritable);
+    const lateWrite = lateWriter("pending\n");
+    lateWriter.dispose();
+    await expect(lateWrite).rejects.toThrow("disposed");
+    finishPending(Object.assign(new Error("late EPIPE"), { code: "EPIPE" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(lateErrorWritable.listenerCount("error")).toBe(0);
+    expect(lateErrorWritable.listenerCount("close")).toBe(0);
   });
 });

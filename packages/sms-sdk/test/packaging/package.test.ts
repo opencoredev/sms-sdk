@@ -191,6 +191,7 @@ const fakeStream: StdioWritableStream = {
   },
   on: () => undefined,
   once: () => undefined,
+  off: () => undefined,
 };
 const writerOptions: StdioLineWriterOptions = { onError: () => undefined };
 const writer: StdioLineWriter = createStdioLineWriter(fakeStream, writerOptions);

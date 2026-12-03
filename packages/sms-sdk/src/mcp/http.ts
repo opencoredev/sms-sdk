@@ -540,6 +540,9 @@ export function createSmsMcpHttpHandler(
         const workerCount = Math.min(maxBatchConcurrency, work.length);
         const worker = async (): Promise<void> => {
           for (;;) {
+            if (request.signal.aborted) {
+              return;
+            }
             const task = work[cursor];
             if (task === undefined) {
               return;
