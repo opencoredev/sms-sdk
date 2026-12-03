@@ -183,7 +183,7 @@ export { unknownOption, notImported };
       }),
     );
     expect(run("node", [tsc, "-p", consumerDir], consumerDir)).toBe("");
-  });
+  }, 30_000);
 
   test("a custom adapter's providerOptions augmentation works in any file order", () => {
     const tsc = join(dirname(Bun.resolveSync("typescript/package.json", PACKAGE_DIR)), "bin", "tsc");
@@ -230,7 +230,7 @@ export const input: SmsSendInput = {
       );
       expect(run("node", [tsc, "-p", consumerDir], consumerDir)).toBe("");
     }
-  });
+  }, 30_000);
 
   test("Telnyx Ed25519 webhook verification works under Node", () => {
     const script = `
