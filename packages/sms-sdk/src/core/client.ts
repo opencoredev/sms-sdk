@@ -1221,6 +1221,7 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
       | { readonly kind: "error"; readonly index: number; readonly error: SmsError };
 
     const syncSignal = resolvedSignal.sync ? resolvedSignal.signal : undefined;
+    const activeCheckSignal = syncSignal ?? rawSignal;
     let preAbortedBeforeSnapshot = false;
     if (!resolvedSignal.sync && rawSignal !== undefined) {
       try {
@@ -1233,9 +1234,21 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     const entries: BatchEntry[] = [];
     if (!preAbortedBeforeSnapshot) {
       for (let index = 0; index < length; index += 1) {
-        if (syncSignal !== undefined && isSignalAborted(syncSignal)) {
-          entries.push({ kind: "error", index, error: new SendAbortedError([], readSignalReason(syncSignal)) });
-          continue;
+        if (activeCheckSignal !== undefined) {
+          let aborted = false;
+          let reason: unknown;
+          try {
+            aborted = isSignalAborted(activeCheckSignal);
+            if (aborted) {
+              reason = readSignalReason(activeCheckSignal);
+            }
+          } catch {
+            throw new ConfigurationError("sendMany signal must be an AbortSignal.");
+          }
+          if (aborted) {
+            entries.push({ kind: "error", index, error: new SendAbortedError([], reason) });
+            continue;
+          }
         }
         try {
           const rawItem: unknown = rawInputs[index];
@@ -1681,20 +1694,20 @@ function requireOptionalSignal(
     throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
   }
   // Box the native signal so Promise resolution never assimilates a custom `.then` property.
-  return {
-    sync: false,
-    promise: getNodeIsProxy().then((isProxy) => {
-      try {
-        if (isProxy?.(value) === true) {
-          throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
-        }
-        validateSignalShape(value, method);
-        return { signal: value };
-      } catch {
+  const promise = getNodeIsProxy().then((isProxy) => {
+    try {
+      if (isProxy?.(value) === true) {
         throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
       }
-    }),
-  };
+      validateSignalShape(value, method);
+      return { signal: value };
+    } catch {
+      throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
+    }
+  });
+  // Suppress unhandled rejection if caller throws synchronously before awaiting `promise`.
+  promise.catch(() => undefined);
+  return { sync: false, promise };
 }
 
 function newId(): string {
