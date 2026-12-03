@@ -1096,6 +1096,92 @@ describe("serveSmsMcpStdio", () => {
       expect(writerObj.frames).toHaveLength(2);
       expect(writerObj.frames[1]).toEqual([{ jsonrpc: "2.0", id: 2, result: {} }]);
     }
+
+    // 6. Batched initialize settles negotiation immediately once its own handler returns
+    // so a following batch can cancel a slow sibling without deadlocking.
+    let batchSiblingAborted = false;
+    const batchInitFrames: unknown[] = [];
+    await serveSmsMcpStdio(
+      {
+        async handle(msg, ctx) {
+          const m = msg as { id: number; method: string };
+          if (m.method === "initialize") {
+            return { jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-03-26" } };
+          }
+          if (m.method === "slow") {
+            await new Promise<void>((resolve) => {
+              ctx?.signal?.addEventListener("abort", () => {
+                batchSiblingAborted = true;
+                resolve();
+              });
+            });
+            return undefined;
+          }
+          return { jsonrpc: "2.0", id: m.id, result: {} };
+        },
+      },
+      {
+        maxInFlight: 2,
+        input: (async function* () {
+          yield `${JSON.stringify([
+            { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } },
+            { jsonrpc: "2.0", id: 2, method: "slow" },
+          ])}\n`;
+          yield `${JSON.stringify([
+            { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 2 } },
+            { jsonrpc: "2.0", id: 3, method: "ping" },
+          ])}\n`;
+        })(),
+        write: (line) => {
+          batchInitFrames.push(JSON.parse(line));
+        },
+      },
+    );
+    expect(batchSiblingAborted).toBe(true);
+    expect(batchInitFrames).toHaveLength(2);
+    expect(batchInitFrames).toContainEqual([{ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-03-26" } }]);
+    expect(batchInitFrames).toContainEqual([{ jsonrpc: "2.0", id: 3, result: {} }]);
+
+    // 7. A cancellation inside an earlier deferred batch does not suppress a request first introduced in a later batch.
+    let releaseInit2!: () => void;
+    const initGate2 = new Promise<void>((resolve) => {
+      releaseInit2 = resolve;
+    });
+    const orderHandled: number[] = [];
+    const orderFrames: unknown[] = [];
+    await serveSmsMcpStdio(
+      {
+        async handle(msg) {
+          const m = msg as { id: number; method: string };
+          orderHandled.push(m.id);
+          if (m.method === "initialize") {
+            await initGate2;
+            return { jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-03-26" } };
+          }
+          return { jsonrpc: "2.0", id: m.id, result: {} };
+        },
+      },
+      {
+        input: (async function* () {
+          yield `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } })}\n`;
+          yield `${JSON.stringify([
+            { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 99 } },
+            { jsonrpc: "2.0", id: 2, method: "ping" },
+          ])}\n`;
+          yield `${JSON.stringify([{ jsonrpc: "2.0", id: 99, method: "ping" }])}\n`;
+          releaseInit2();
+        })(),
+        write: (line) => {
+          orderFrames.push(JSON.parse(line));
+        },
+      },
+    );
+    expect(orderHandled).toEqual([1, 2, 99]);
+    expect(orderFrames).toEqual([
+      { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-03-26" } },
+      [{ jsonrpc: "2.0", id: 2, result: {} }],
+      [{ jsonrpc: "2.0", id: 99, result: {} }],
+    ]);
   });
 
 });

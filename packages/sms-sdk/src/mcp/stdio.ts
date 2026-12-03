@@ -494,6 +494,19 @@ function hasLoneSurrogate(text: string): boolean {
   return false;
 }
 
+function collectBatchRequestKeys(message: readonly unknown[]): Set<string> {
+  const keys = new Set<string>();
+  for (const item of message) {
+    if (!Array.isArray(item) && isRecord(item) && Object.hasOwn(item, "id")) {
+      const id = item["id"];
+      if (isRequestId(id)) {
+        keys.add(JSON.stringify(id));
+      }
+    }
+  }
+  return keys;
+}
+
 function extractNegotiatedProtocolVersionFromWire(id: JsonRpcId, wire: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(wire);
@@ -659,7 +672,7 @@ function createStdioDispatcher(
   const notificationControllers = new Set<AbortController>();
   const queue: Work[] = [];
   const pendingInits = new Set<Promise<void>>();
-  const deferredBatches = new Set<{ readonly cancelledKeys: Set<string> }>();
+  const deferredBatches = new Set<{ readonly requestKeys: ReadonlySet<string>; readonly cancelledKeys: Set<string> }>();
   let inFlight = 0;
   let pendingDeferred = 0;
   let deferredBatchChain: Promise<void> = Promise.resolve();
@@ -680,13 +693,17 @@ function createStdioDispatcher(
     }
   };
 
-  const cancelNotification = (params: Record<string, unknown>): void => {
+  const cancelNotification = (params: Record<string, unknown>, includeDeferred: boolean): void => {
     const requestId = Object.hasOwn(params, "requestId") ? params["requestId"] : undefined;
     if (isRequestId(requestId)) {
       const key = JSON.stringify(requestId);
       controllers.get(key)?.abort();
-      for (const batch of deferredBatches) {
-        batch.cancelledKeys.add(key);
+      if (includeDeferred) {
+        for (const batch of deferredBatches) {
+          if (batch.requestKeys.has(key)) {
+            batch.cancelledKeys.add(key);
+          }
+        }
       }
     }
   };
@@ -805,7 +822,7 @@ function createStdioDispatcher(
     switch (envelope.kind) {
       case "notification":
         if (envelope.method === "notifications/cancelled") {
-          cancelNotification(envelope.params);
+          cancelNotification(envelope.params, false);
           return { kind: "none" };
         }
         return { kind: "notification", raw };
@@ -845,8 +862,8 @@ function createStdioDispatcher(
 
     const classified = message.map(classifyBatchItem);
     const responses: (Record<string, unknown> | undefined)[] = Array.from({ length: classified.length });
+    const preEncodedReplies: (string | undefined)[] = Array.from({ length: classified.length });
     const slotFallbackIds: (JsonRpcId | null)[] = Array.from<JsonRpcId | null>({ length: classified.length }).fill(null);
-    const slotIsInitialize: boolean[] = Array.from<boolean>({ length: classified.length }).fill(false);
     type BatchWorkEntry =
       | {
           readonly kind: "request";
@@ -897,7 +914,6 @@ function createStdioDispatcher(
         activeIds.add(key);
         batchOwnedKeys.push(key);
         slotFallbackIds[index] = entry.id;
-        slotIsInitialize[index] = entry.method === "initialize";
         executable.push({ kind: "request", index, id: entry.id, method: entry.method, key, raw: entry.raw });
       }
     }
@@ -928,49 +944,33 @@ function createStdioDispatcher(
     }
 
     let remaining = executable.length;
-    const initSettlers: Array<() => void> = [];
-    const settleBatchInits = (): void => {
-      for (const done of initSettlers.splice(0, initSettlers.length)) {
-        done();
-      }
-    };
     const finishBatchSlot = async (): Promise<void> => {
       remaining -= 1;
       if (remaining > 0) return;
       const answeredEntries: Array<{
         readonly response: Record<string, unknown>;
+        readonly preEncoded: string | undefined;
         readonly fallbackId: JsonRpcId | null;
-        readonly isInitialize: boolean;
       }> = [];
       for (let i = 0; i < responses.length; i += 1) {
         const itemResponse = responses[i];
         if (itemResponse !== undefined) {
           answeredEntries.push({
             response: itemResponse,
+            preEncoded: preEncodedReplies[i],
             fallbackId: slotFallbackIds[i] ?? null,
-            isInitialize: slotIsInitialize[i] === true,
           });
         }
       }
       if (answeredEntries.length > 0) {
-        try {
-          await output.enqueueWrite(() => {
-            const parts = answeredEntries.map((entry) => {
-              const wire = encodeJsonRpcReply(entry.response, entry.fallbackId);
-              if (entry.isInitialize && entry.fallbackId !== null) {
-                recordNegotiatedFromWire(entry.fallbackId, wire);
-              }
-              return wire;
-            });
-            settleBatchInits();
-            return `[${parts.join(",")}]\n`;
-          }, batchOwnedKeys);
-        } finally {
-          settleBatchInits();
-        }
+        await output.enqueueWrite(() => {
+          const parts = answeredEntries.map(
+            (entry) => entry.preEncoded ?? encodeJsonRpcReply(entry.response, entry.fallbackId),
+          );
+          return `[${parts.join(",")}]\n`;
+        }, batchOwnedKeys);
       } else {
         releaseIds(batchOwnedKeys);
-        settleBatchInits();
       }
     };
 
@@ -986,13 +986,18 @@ function createStdioDispatcher(
         });
       } else {
         const tracked = trackReserved(entry.raw, entry.id, entry.key, entry.method === "initialize");
-        if (tracked.onSettled !== undefined) {
-          initSettlers.push(tracked.onSettled);
-        }
         queue.push({
           kind: "request",
           item: tracked,
           settle: async (response) => {
+            if (tracked.isInitialize) {
+              if (response !== undefined) {
+                const wire = encodeJsonRpcReply(response, entry.id);
+                preEncodedReplies[entry.index] = wire;
+                recordNegotiatedFromWire(entry.id, wire);
+              }
+              tracked.onSettled?.();
+            }
             responses[entry.index] = response;
             await finishBatchSlot();
           },
@@ -1015,7 +1020,10 @@ function createStdioDispatcher(
       return;
     }
     pendingDeferred += 1;
-    const deferredRecord = { cancelledKeys: new Set<string>() };
+    const deferredRecord = {
+      requestKeys: collectBatchRequestKeys(message),
+      cancelledKeys: new Set<string>(),
+    };
     deferredBatches.add(deferredRecord);
     const waitForInits = Promise.all(pendingInits);
     deferredBatchChain = deferredBatchChain
@@ -1037,7 +1045,7 @@ function createStdioDispatcher(
     switch (envelope.kind) {
       case "notification": {
         if (envelope.method === "notifications/cancelled") {
-          cancelNotification(envelope.params);
+          cancelNotification(envelope.params, true);
           return;
         }
         if (!admits(1)) {
