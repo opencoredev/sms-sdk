@@ -5,7 +5,7 @@ import { isPlainObject, isRecord } from "../core/http.js";
 import type { SmsClient, SmsSendInput } from "../core/types.js";
 
 /** Supported MCP protocol versions, newest first. */
-export const SUPPORTED_MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
+export const SUPPORTED_MCP_PROTOCOL_VERSIONS = Object.freeze(["2025-06-18", "2025-03-26", "2024-11-05"] as const);
 
 /** A supported MCP protocol version string. */
 export type McpProtocolVersion = (typeof SUPPORTED_MCP_PROTOCOL_VERSIONS)[number];
@@ -77,6 +77,17 @@ const DEFAULT_INSTRUCTIONS =
   "and never resend automatically after HandoffUnknownError (retrySafe: false).";
 
 const VALIDITY_PERIOD_SEC_MIN = 1;
+const VALIDITY_PERIOD_SEC_MAX = Number.MAX_SAFE_INTEGER;
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value as Record<string, unknown>)) {
+      deepFreeze(child);
+    }
+  }
+  return value;
+}
 
 const SENDER_SCHEMA: Record<string, unknown> = {
   oneOf: [
@@ -127,6 +138,7 @@ const MESSAGE_PROPERTIES: Record<string, unknown> = {
   validityPeriodSec: {
     type: "integer",
     minimum: VALIDITY_PERIOD_SEC_MIN,
+    maximum: VALIDITY_PERIOD_SEC_MAX,
     description: "Optional delivery validity window in seconds.",
   },
   webhookUrl: {
@@ -135,7 +147,7 @@ const MESSAGE_PROPERTIES: Record<string, unknown> = {
   },
 };
 
-const TOOL_DEFINITIONS = [
+const TOOL_DEFINITIONS = deepFreeze([
   {
     name: "sms_capabilities",
     title: "SMS capabilities",
@@ -201,7 +213,7 @@ const TOOL_DEFINITIONS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
-] as const;
+] as const);
 
 type ToolName = (typeof TOOL_DEFINITIONS)[number]["name"];
 
@@ -466,11 +478,12 @@ function parseMessageArgs(args: Record<string, unknown>): ParsedMessageArgs {
     if (
       typeof rawValidity !== "number" ||
       !Number.isSafeInteger(rawValidity) ||
-      rawValidity < VALIDITY_PERIOD_SEC_MIN
+      rawValidity < VALIDITY_PERIOD_SEC_MIN ||
+      rawValidity > VALIDITY_PERIOD_SEC_MAX
     ) {
       return {
         ok: false,
-        message: `validityPeriodSec must be an integer of at least ${VALIDITY_PERIOD_SEC_MIN}`,
+        message: `validityPeriodSec must be an integer between ${VALIDITY_PERIOD_SEC_MIN} and ${VALIDITY_PERIOD_SEC_MAX}`,
       };
     }
     validityPeriodSec = rawValidity;

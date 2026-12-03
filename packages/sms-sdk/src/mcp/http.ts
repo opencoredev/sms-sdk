@@ -162,8 +162,7 @@ function parseAcceptRanges(header: string): readonly MediaRange[] {
     for (let i = 1; i < segments.length; i += 1) {
       const param = (segments[i] ?? "").trim();
       if (param.length === 0) {
-        valid = false;
-        break;
+        continue;
       }
       const eq = param.indexOf("=");
       if (eq <= 0) {

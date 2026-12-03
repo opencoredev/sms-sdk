@@ -194,4 +194,13 @@ describe("doctor arguments", () => {
     expect(run.code).toBe(0);
     expect(run.out).toContain("Usage: sms-sdk doctor");
   });
+
+  test("rejects separate flag-shaped body values while supporting inline --body=...", async () => {
+    expect(parseArgs(["doctor", "--adapter", "twilio", "--body", "-h"]).kind).toBe("error");
+    expect(parseArgs(["doctor", "--adapter", "twilio", "--body", "--test"]).kind).toBe("error");
+    const inlineShort = await doctor(["doctor", "--adapter", "twilio", "--body=-h"], twilioEnv);
+    expect(inlineShort.code).toBe(0);
+    const inlineLong = await doctor(["doctor", "--adapter", "twilio", "--body=--test"], twilioEnv);
+    expect(inlineLong.code).toBe(0);
+  });
 });

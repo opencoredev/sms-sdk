@@ -820,4 +820,138 @@ describe("MCP round-2 hardening regressions", () => {
     ]);
     expect(stdioFrames.filter((frame) => frame["id"] === null)).toHaveLength(2);
   });
+
+  test("handles non-serializable replies, output budget for worker completions, empty Accept params, frozen tools/list, and validityPeriodSec maximum", async () => {
+    // 1. Deep-frozen tools/list and shared validityPeriodSec maximum.
+    const firstServer = createSmsMcpServer(createSmsClient({ adapters: [memory()] }));
+    const secondServer = createSmsMcpServer(createSmsClient({ adapters: [memory()] }));
+    const listed = (await firstServer.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" })) as {
+      result: { tools: Array<{ name: string; inputSchema: { properties?: { validityPeriodSec?: { maximum?: number } } } }> };
+    };
+    expect(() => listed.result.tools.pop()).toThrow(TypeError);
+    expect(listed.result.tools.find((t) => t.name === "sms_validate")?.inputSchema.properties?.validityPeriodSec?.maximum).toBe(
+      Number.MAX_SAFE_INTEGER,
+    );
+    expect(listed.result.tools.find((t) => t.name === "sms_send")?.inputSchema.properties?.validityPeriodSec?.maximum).toBe(
+      Number.MAX_SAFE_INTEGER,
+    );
+    const secondListed = (await secondServer.handle({ jsonrpc: "2.0", id: 2, method: "tools/list" })) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    expect(secondListed.result.tools.map((t) => t.name)).toContain("sms_send");
+
+    // 2. Empty parameter slots in HTTP Accept header still match per RFC 9110.
+    const handler = createSmsMcpHttpHandler(firstServer, { authorize: () => true });
+    const emptyParamsRes = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json; ;charset=utf-8; , text/event-stream;q=0.5",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "ping" }),
+      }),
+    );
+    expect(emptyParamsRes.headers.get("content-type")).toBe("application/json; charset=utf-8");
+
+    // 3. Non-serializable custom handler reply emits -32603 and releases ID (single and batch).
+    let attempt = 0;
+    const serFrames: unknown[] = [];
+    await serveSmsMcpStdio(
+      {
+        async handle(msg) {
+          const id = (msg as { id: number }).id;
+          attempt += 1;
+          if (id === 1 && attempt === 1) {
+            return { jsonrpc: "2.0", id: 1, result: { count: 1n } };
+          }
+          if (id === 3) {
+            return { jsonrpc: "2.0", id: 3, result: { count: 2n } };
+          }
+          return { jsonrpc: "2.0", id, result: {} };
+        },
+      },
+      {
+        input: (async function* () {
+          yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n';
+          await new Promise((resolve) => setImmediate(resolve));
+          yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n';
+          yield '[{"jsonrpc":"2.0","id":3,"method":"ping"},{"jsonrpc":"2.0","id":4,"method":"ping"}]\n';
+        })(),
+        write: (line) => {
+          serFrames.push(JSON.parse(line));
+        },
+      },
+    );
+    const flat = serFrames.flat() as Array<{ id: number; result?: unknown; error?: { code: number } }>;
+    expect(flat.filter((f) => f.id === 1).map((f) => f.error?.code ?? "ok")).toEqual([-32603, "ok"]);
+    expect(flat.find((f) => f.id === 3)?.error?.code).toBe(-32603);
+    expect(flat.find((f) => f.id === 4)?.result).toEqual({});
+
+    // 4. Worker completions wait for output capacity before serializing.
+    let workerStarted!: () => void;
+    const workerStartedP = new Promise<void>((resolve) => {
+      workerStarted = resolve;
+    });
+    let releaseWorker!: () => void;
+    const workerGate = new Promise<void>((resolve) => {
+      releaseWorker = resolve;
+    });
+    let writeStarted!: () => void;
+    const writeStartedP = new Promise<void>((resolve) => {
+      writeStarted = resolve;
+    });
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    let endInput!: () => void;
+    const inputGate = new Promise<void>((resolve) => {
+      endInput = resolve;
+    });
+    let serialized = 0;
+    const budgetFrames: Array<{ id: number }> = [];
+    const budgetOp = serveSmsMcpStdio(
+      {
+        async handle(msg) {
+          workerStarted();
+          await workerGate;
+          return {
+            jsonrpc: "2.0",
+            id: (msg as { id: number }).id,
+            result: {
+              toJSON() {
+                serialized += 1;
+                return {};
+              },
+            },
+          };
+        },
+      },
+      {
+        maxInFlight: 1,
+        maxQueued: 0,
+        input: (async function* () {
+          yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n';
+          await workerStartedP;
+          yield '{"jsonrpc":"2.0","id":2,"method":""}\n';
+          await inputGate;
+        })(),
+        write: async (line) => {
+          writeStarted();
+          await writeGate;
+          budgetFrames.push(JSON.parse(line) as { id: number });
+        },
+      },
+    );
+    await writeStartedP;
+    releaseWorker();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(serialized).toBe(0);
+    releaseWrite();
+    endInput();
+    await budgetOp;
+    expect(budgetFrames.map((f) => f.id)).toEqual([2, 1]);
+    expect(serialized).toBe(1);
+  });
 });

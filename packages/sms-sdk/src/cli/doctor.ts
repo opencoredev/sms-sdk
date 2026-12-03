@@ -54,7 +54,7 @@ Checks local configuration without sending anything (dry run).
 
 Options:
   --adapter <name>        Provider to check (required)
-  --body <text>           Message body to preview (encoding and segments)
+  --body <text>           Message body to preview (use --body=... for text starting with -- or -h)
   --to <+E164>            Recipient to validate
   --from <sender>         Sender to validate (default: configured sender from env)
   --live                  Send one real, billable message. Requires --to,
@@ -216,23 +216,31 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   const values = new Map<string, string>();
   let live = false;
   for (let index = 0; index < rest.length; index += 1) {
-    const flag = rest[index];
-    if (flag === "--help" || flag === "-h") {
+    const token = rest[index];
+    if (token === "--help" || token === "-h") {
       return { kind: "help" };
     }
-    if (flag === "--live") {
+    if (token === "--live") {
       live = true;
       continue;
     }
+    const eq = token === undefined ? -1 : token.indexOf("=");
+    const flag = token !== undefined && eq > 0 && token.startsWith("--") ? token.slice(0, eq) : token;
+    const inlineValue = token !== undefined && eq > 0 && token.startsWith("--") ? token.slice(eq + 1) : undefined;
     if (flag === undefined || !["--adapter", "--body", "--to", "--from", "--confirm-to", "--confirm-from"].includes(flag)) {
       return { kind: "error", message: `unknown option "${String(flag)}"` };
     }
-    const value = rest[index + 1];
-    if (value === undefined || value === "-h" || value.startsWith("--")) {
-      return { kind: "error", message: `${flag} needs a value` };
+    if (inlineValue !== undefined) {
+      values.set(flag, inlineValue);
+    } else {
+      const value = rest[index + 1];
+      if (value === undefined || value === "-h" || value.startsWith("--")) {
+        const hint = flag === "--body" ? " (use --body=... for text starting with -- or -h)" : "";
+        return { kind: "error", message: `${flag} needs a value${hint}` };
+      }
+      values.set(flag, value);
+      index += 1;
     }
-    values.set(flag, value);
-    index += 1;
   }
 
   const adapter = values.get("--adapter");
