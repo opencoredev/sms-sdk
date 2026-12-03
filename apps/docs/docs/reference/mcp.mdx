@@ -23,7 +23,7 @@ Live sending is disabled by default: `sms_send` returns a dry-run validation pre
 ## Programmatic stdio server
 
 ```ts
-import { createSmsMcpServer, serveSmsMcpStdio } from "@opencoredev/sms-sdk/mcp";
+import { createSmsMcpServer, createStdioLineWriter, serveSmsMcpStdio } from "@opencoredev/sms-sdk/mcp";
 import { sms } from "./sms";
 
 const server = createSmsMcpServer(sms, {
@@ -32,59 +32,15 @@ const server = createSmsMcpServer(sms, {
   allowLiveSend: false, // default; set true only when confirmed live sends are desired
 });
 
-let stdoutError: Error | undefined;
-let rejectPendingWrite: ((error: Error) => void) | undefined;
-process.stdout.on("error", (error: Error) => {
-  stdoutError ??= error;
-  rejectPendingWrite?.(error);
-  rejectPendingWrite = undefined;
-});
-
-const writeLine = (line: string): Promise<void> =>
-  stdoutError
-    ? Promise.reject(stdoutError)
-    : new Promise((resolve, reject) => {
-        let settled = false;
-        let done = false;
-        let drained = true;
-        const onDrain = () => {
-          drained = true;
-          finish();
-        };
-        const finish = (error?: Error | null) => {
-          if (settled) return;
-          if (error) {
-            settled = true;
-            process.stdout.off("drain", onDrain);
-            if (rejectPendingWrite === finish) rejectPendingWrite = undefined;
-            reject(error);
-          } else if (done && drained) {
-            settled = true;
-            if (rejectPendingWrite === finish) rejectPendingWrite = undefined;
-            resolve();
-          }
-        };
-        rejectPendingWrite = finish;
-        let checking = true;
-        const ok = process.stdout.write(line, (error) => {
-          done = true;
-          if (error || !checking) finish(error);
-        });
-        checking = false;
-        if (!ok) {
-          drained = false;
-          process.stdout.once("drain", onDrain);
-        }
-        finish();
-      });
-
-await serveSmsMcpStdio(server, {
-  input: process.stdin,
-  write: writeLine,
-});
+const write = createStdioLineWriter(process.stdout);
+try {
+  await serveSmsMcpStdio(server, { input: process.stdin, write });
+} finally {
+  write.dispose();
+}
 ```
 
-`serveSmsMcpStdio` frames newline-delimited JSON-RPC messages, bounds message size (`maxMessageBytes`, default 1 MiB) and concurrency (`maxInFlight`, default 16; `maxQueued`, default 256), and honors `notifications/cancelled`.
+`createStdioLineWriter` wraps any Node or Bun writable stream with `"drain"` backpressure and stream `"error"` handling. `serveSmsMcpStdio` frames newline-delimited JSON-RPC messages, bounds message size (`maxMessageBytes`, default 1 MiB) and concurrency (`maxInFlight`, default 16; `maxQueued`, default 256), and honors `notifications/cancelled`.
 
 ## Streamable HTTP handler
 
@@ -102,7 +58,7 @@ export const POST = createSmsMcpHttpHandler(server, {
 });
 ```
 
-`createSmsMcpHttpHandler` requires an `authorize` callback that runs before reading the request body, rejects unlisted `Origin` headers with `403` to block DNS rebinding (browser clients on another origin still need CORS headers in your hosting router), enforces `POST` (`405`), `application/json` (`415`), `Accept` negotiation (`406`), and a 1 MiB body limit (`413`), rejects JSON-RPC batches on `MCP-Protocol-Version: 2025-06-18` (`400`), and answers JSON or `text/event-stream` according to `Accept`.
+`createSmsMcpHttpHandler` requires an `authorize` callback that runs before reading the request body, rejects unlisted `Origin` headers with `403` to block DNS rebinding (browser clients on another origin still need CORS headers in your hosting router), enforces `POST` (`405`), `application/json` (`415`), `Accept` negotiation (`406`), a 1 MiB body limit (`maxBodyBytes`, `413`), and bounded concurrency on legacy JSON-RPC batches (`maxBatchConcurrency`, default 16, max 100), rejects JSON-RPC batches on `MCP-Protocol-Version: 2025-06-18` (`400`), and answers JSON or `text/event-stream` according to `Accept`.
 
 ## Exposed tools
 
@@ -119,7 +75,8 @@ Errors from `SmsError` subclasses serialize through `error.toJSON()`, preserving
 ## Exports
 
 - `createSmsMcpServer(client, options?)`
+- `createStdioLineWriter(stream, options?)`
 - `serveSmsMcpStdio(server, options)`
 - `createSmsMcpHttpHandler(server, options)`
 - `SUPPORTED_MCP_PROTOCOL_VERSIONS`, `isSupportedMcpProtocolVersion`, `JSON_RPC_ERROR_CODES`
-- Types: `SmsMcpServer`, `SmsMcpServerOptions`, `SmsMcpRequestContext`, `SmsMcpResponse`, `SmsMcpStdioOptions`, `SmsMcpHttpOptions`, `McpProtocolVersion`, `JsonRpcId`
+- Types: `SmsMcpClient`, `SmsMcpServer`, `SmsMcpServerOptions`, `SmsMcpRequestContext`, `SmsMcpResponse`, `SmsMcpStdioOptions`, `StdioWritableStream`, `StdioLineWriter`, `StdioLineWriterOptions`, `SmsMcpHttpOptions`, `McpProtocolVersion`, `JsonRpcId`
