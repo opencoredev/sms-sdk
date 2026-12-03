@@ -500,6 +500,23 @@ export function basicAuthorization(username: string, password: string): string {
   }
 }
 
+const PRINTABLE_ASCII_TOKEN = /^[\x21-\x7e]+$/;
+
+/**
+ * `Bearer` authorization header value.
+ *
+ * @throws {ConfigurationError} when the token contains whitespace, control
+ * characters, or non-ASCII characters that HTTP headers cannot safely carry.
+ */
+export function bearerAuthorization(token: string, provider: string): string {
+  if (!PRINTABLE_ASCII_TOKEN.test(token)) {
+    throw new ConfigurationError(
+      `${provider} Bearer credential must contain only printable ASCII characters with no whitespace.`,
+    );
+  }
+  return `Bearer ${token}`;
+}
+
 /** Builds structural, log-safe {@link ProviderErrorInfo}. */
 export function providerInfo(input: {
   readonly provider: string;

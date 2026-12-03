@@ -48,9 +48,60 @@ describe("bandwidth adapter contract", () => {
 });
 
 describe("bandwidth specifics", () => {
-  test("is SMS-only and converts provider options", () => {
-    expect(buildBandwidthRequest({ to: "+14155550123", from: { kind: "phone_number", value: "+15005550006" }, body: "hi", mediaUrls: [], providerFields: [{ wire: "tag", value: "order-1" }] }, "app-1")).toEqual({ from: "+15005550006", to: ["+14155550123"], text: "hi", applicationId: "app-1", tag: "order-1" });
-    expect(bandwidth(options).capabilities.mms).toBe(false);
+  test("supports MMS media URLs and converts provider options", () => {
+    expect(
+      buildBandwidthRequest(
+        {
+          to: "+14155550123",
+          from: { kind: "phone_number", value: "+15005550006" },
+          body: "hi",
+          mediaUrls: [],
+          providerFields: [{ wire: "tag", value: "order-1" }],
+        },
+        "app-1",
+      ),
+    ).toEqual({
+      from: "+15005550006",
+      to: ["+14155550123"],
+      text: "hi",
+      applicationId: "app-1",
+      tag: "order-1",
+    });
+    expect(
+      buildBandwidthRequest(
+        {
+          to: "+14155550123",
+          from: { kind: "phone_number", value: "+15005550006" },
+          body: "look at this",
+          mediaUrls: ["https://cdn.example.com/photo.jpg"],
+        },
+        "app-1",
+      ),
+    ).toEqual({
+      from: "+15005550006",
+      to: ["+14155550123"],
+      text: "look at this",
+      media: ["https://cdn.example.com/photo.jpg"],
+      applicationId: "app-1",
+    });
+    // Media-only MMS omits `text`.
+    expect(
+      buildBandwidthRequest(
+        {
+          to: "+14155550123",
+          from: { kind: "phone_number", value: "+15005550006" },
+          body: "",
+          mediaUrls: ["https://cdn.example.com/photo.jpg"],
+        },
+        "app-1",
+      ),
+    ).toEqual({
+      from: "+15005550006",
+      to: ["+14155550123"],
+      media: ["https://cdn.example.com/photo.jpg"],
+      applicationId: "app-1",
+    });
+    expect(bandwidth(options).capabilities.mms).toBe(true);
   });
 
   test.each([[401, "auth"], [403, "auth"], [404, "account"], [429, "rate_limited"], [400, "request"]] as const)("HTTP %i is %s", (status, category) => expect(bandwidthRejectionCategory(status)).toBe(category));

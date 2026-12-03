@@ -21,6 +21,7 @@ import type {
 } from "../core/adapters.js";
 import { ConfigurationError } from "../core/errors.js";
 import {
+  bearerAuthorization,
   exchange,
   foundMessage,
   freezeCapabilities,
@@ -141,7 +142,7 @@ export function sinch(options: SinchOptions): SmsAdapter {
   const baseUrl = resolveBaseUrl(rawBaseUrl as string | undefined, "https://sms.api.sinch.com", "Sinch");
   const url = `${baseUrl}/xms/v1/${encodeURIComponent(servicePlanId)}/batches`;
   const fetcher: FetchLike = resolveFetcher(rawFetch as FetchLike | undefined, "Sinch");
-  const authorization = `Bearer ${apiToken}`;
+  const authorization = bearerAuthorization(apiToken, "Sinch");
 
   return {
     name: "sinch",

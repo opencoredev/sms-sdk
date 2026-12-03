@@ -251,6 +251,19 @@ describe("Twilio JSON bodies (bodySHA256)", () => {
     expect(error).toMatchObject({ reason: "body_hash_mismatch" });
   });
 
+  test("rejects a JSON webhook missing bodySHA256 with a clear body_hash_mismatch error", async () => {
+    const signature = await computeTwilioSignature({ authToken: AUTH_TOKEN, url: URL_PUBLIC, params: [] });
+    const req = new Request(URL_PUBLIC, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-twilio-signature": signature },
+      body,
+    });
+    const error = await rejection(parse(req));
+    expect(error).toBeInstanceOf(WebhookSignatureError);
+    expect(error).toMatchObject({ reason: "body_hash_mismatch" });
+    expect((error as WebhookSignatureError).message).toContain("bodySHA256");
+  });
+
   test("checks the signature before parsing malformed JSON", async () => {
     const malformed = '{"MessageSid":';
     const signed = await jsonRequest(malformed);

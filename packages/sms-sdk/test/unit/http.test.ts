@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { createSmsClient } from "../../src/core/client.js";
 import { ConfigurationError, HandoffUnknownError } from "../../src/core/errors.js";
-import { basicAuthorization, exchange, MAX_RESPONSE_BYTES, type FetchLike } from "../../src/core/http.js";
+import { basicAuthorization, bearerAuthorization, exchange, MAX_RESPONSE_BYTES, type FetchLike } from "../../src/core/http.js";
 import { bandwidth } from "../../src/providers/bandwidth.js";
+import { plivo } from "../../src/providers/plivo.js";
+import { sinch } from "../../src/providers/sinch.js";
+import { telnyx } from "../../src/providers/telnyx.js";
 import { twilio } from "../../src/providers/twilio.js";
+import { vonage } from "../../src/providers/vonage.js";
 import { parseSmsWebhook } from "../../src/webhooks/index.js";
 import { rejection, TWILIO_SID } from "../helpers.js";
 
@@ -86,11 +90,19 @@ describe("Basic authorization encoding", () => {
     expect(() => basicAuthorization("user", "pass’word")).toThrow(ConfigurationError);
   });
 
-  test("adapter construction throws ConfigurationError, not a DOMException", () => {
+  test("adapter construction throws ConfigurationError for non-ASCII credentials across all 6 adapters", () => {
     expect(() => twilio({ accountSid: TWILIO_SID, authToken: "token✓" })).toThrow(ConfigurationError);
+    expect(() => telnyx({ apiKey: "key\u{1F511}" })).toThrow(ConfigurationError);
+    expect(() => telnyx({ apiKey: "key\r\nX-Injected: 1" })).toThrow(ConfigurationError);
+    expect(() => plivo({ authId: "MA1", authToken: "token✓" })).toThrow(ConfigurationError);
+    expect(() => vonage({ apiKey: "k", apiSecret: "secret✓" })).toThrow(ConfigurationError);
     expect(() =>
       bandwidth({ userId: "u", apiToken: "token", apiSecret: "secret\u{1F511}", applicationId: "app" }),
     ).toThrow(ConfigurationError);
+    expect(() => sinch({ servicePlanId: "sp", apiToken: "token✓" })).toThrow(ConfigurationError);
+    expect(() => sinch({ servicePlanId: "sp", apiToken: "bad token" })).toThrow(ConfigurationError);
+    expect(() => bearerAuthorization("ok-token", "Test")).not.toThrow();
+    expect(bearerAuthorization("ok-token", "Test")).toBe("Bearer ok-token");
   });
 
   test("webhook Basic credentials outside Latin-1 throw ConfigurationError", async () => {
