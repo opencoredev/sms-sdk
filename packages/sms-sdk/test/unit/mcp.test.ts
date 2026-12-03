@@ -498,5 +498,251 @@ describe("createSmsMcpHttpHandler", () => {
       }),
     );
     expect(authErr.status).toBe(500);
+
+    // Accept representation parameter negotiation (RFC 9110 §12.5.1).
+    const isoJson = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer ok",
+          "content-type": "application/json",
+          accept: "application/json;charset=iso-8859-1;q=1, application/json;q=0, text/event-stream;q=0.5",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 15, method: "ping" }),
+      }),
+    );
+    expect(isoJson.status).toBe(200);
+    expect(isoJson.headers.get("content-type")).toBe("text/event-stream");
+
+    const excludedUtf8 = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer ok",
+          "content-type": "application/json",
+          accept: "application/json;q=1, application/json;charset=utf-8;q=0, text/event-stream;q=0.5",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 16, method: "ping" }),
+      }),
+    );
+    expect(excludedUtf8.status).toBe(200);
+    expect(excludedUtf8.headers.get("content-type")).toBe("text/event-stream");
+
+    const quotedUtf8 = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer ok",
+          "content-type": "application/json",
+          accept: 'application/json;charset="UTF-8";q=0.9, text/event-stream;q=0.5',
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 17, method: "ping" }),
+      }),
+    );
+    expect(quotedUtf8.status).toBe(200);
+    expect(quotedUtf8.headers.get("content-type")).toContain("application/json");
+  });
+});
+
+describe("MCP round-2 hardening regressions", () => {
+  test("rejects malformed JSON-RPC error responses, non-integer validityPeriodSec, and isolates throwing batch slots", async () => {
+    const adapter = memory();
+    const sms = createSmsClient({ adapters: [adapter] });
+    const server = createSmsMcpServer(sms);
+
+    // Valid client error response is ignored; malformed error objects return -32600.
+    expect(await server.handle({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "ok" } })).toBeUndefined();
+    expect(await server.handle({ jsonrpc: "2.0", id: 1, error: {} })).toMatchObject({
+      error: { code: JSON_RPC_ERROR_CODES.invalidRequest },
+    });
+    expect(await server.handle({ jsonrpc: "2.0", id: 1, error: { code: "1", message: "bad" } })).toMatchObject({
+      error: { code: JSON_RPC_ERROR_CODES.invalidRequest },
+    });
+
+    // validityPeriodSec enforces positive safe integer at schema boundary.
+    for (const bad of [0, -1, 1.5, Number.POSITIVE_INFINITY]) {
+      expect(
+        await server.handle({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "sms_validate", arguments: { to: "+14155550123", body: "hi", validityPeriodSec: bad } },
+        }),
+      ).toMatchObject({ error: { code: JSON_RPC_ERROR_CODES.invalidParams } });
+    }
+
+    // Revoked proxy and throwing batch slot getter isolate to -32600 without failing siblings.
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const revokedBatch = (await server.handle([
+      { jsonrpc: "2.0", id: 1, method: "ping" },
+      revoked.proxy,
+      { jsonrpc: "2.0", id: 3, method: "ping" },
+    ])) as Array<{ id: unknown; error?: { code: number } }>;
+    expect(revokedBatch.map((entry) => entry.error?.code ?? entry.id)).toEqual([1, -32600, 3]);
+
+    const throwingBatch = [{ jsonrpc: "2.0", id: 1, method: "ping" }, null, { jsonrpc: "2.0", id: 3, method: "ping" }];
+    Object.defineProperty(throwingBatch, 1, {
+      get() {
+        throw new Error("slot getter boom");
+      },
+    });
+    const getterBatch = (await server.handle(throwingBatch)) as Array<{ id: unknown; error?: { code: number } }>;
+    expect(getterBatch.map((entry) => entry.error?.code ?? entry.id)).toEqual([1, -32600, 3]);
+  });
+
+  test("preserves __proto__ key in fromByAdapter and lets primary send succeed when secondary lacks a sender", async () => {
+    const protoAdapter = { ...memory(), name: "__proto__" };
+    const protoClient = createSmsClient({ adapters: [protoAdapter] });
+    const protoServer = createSmsMcpServer(protoClient, { allowLiveSend: true });
+    const protoArgs = JSON.parse(
+      '{"to":"+14155550123","body":"hi","fromByAdapter":{"__proto__":"+14155550125"},"confirmSend":true}',
+    ) as Record<string, unknown>;
+    const protoReply = (await protoServer.handle({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "sms_send", arguments: protoArgs },
+    })) as { result: { structuredContent: { ok: boolean } } };
+    expect(protoReply.result.structuredContent.ok).toBe(true);
+    expect(protoAdapter.sent[0]?.message.from.value).toBe("+14155550125");
+
+    // Primary adapter has defaultFrom, secondary adapter does not.
+    const primary = memory({ name: "primary", from: "+15005550006" });
+    const { defaultFrom: _omitted, ...secondary } = memory({ name: "secondary" });
+    const multiClient = createSmsClient({ adapters: [primary, secondary] });
+    const multiServer = createSmsMcpServer(multiClient, { allowLiveSend: true });
+    const multiReply = (await multiServer.handle({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "sms_send", arguments: { to: "+14155550123", body: "hi", confirmSend: true } },
+    })) as { result: { structuredContent: { ok: boolean; dryRun: boolean } } };
+    expect(multiReply.result.structuredContent).toMatchObject({ ok: true, dryRun: false });
+    expect(primary.sent).toHaveLength(1);
+  });
+
+  test("stdio bounds output pressure, fails immediately on write error, keeps IDs until write settles, and catches handler throws", async () => {
+    const sms = createSmsClient({ adapters: [memory()] });
+    const server = createSmsMcpServer(sms);
+
+    // 1. Output budget pauses input reads while writer is blocked.
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    let writerStarted!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      writerStarted = resolve;
+    });
+    let reads = 0;
+    let writes = 0;
+    const bounded = serveSmsMcpStdio(server, {
+      input: (async function* () {
+        for (let i = 0; i < 6; i += 1) {
+          reads += 1;
+          yield "[]\n";
+        }
+      })(),
+      write: async () => {
+        writes += 1;
+        writerStarted();
+        await writeGate;
+      },
+      maxInFlight: 1,
+      maxQueued: 0,
+    });
+    await startedPromise;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect({ reads, writes }).toEqual({ reads: 1, writes: 1 });
+    releaseWrite();
+    await bounded;
+
+    // 2. Write failure rejects immediately without waiting for stdin EOF.
+    const sentinel = new Error("broken pipe");
+    let releaseInput!: () => void;
+    const holdInput = new Promise<void>((resolve) => {
+      releaseInput = resolve;
+    });
+    const failOp = serveSmsMcpStdio(server, {
+      input: (async function* () {
+        yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n';
+        await holdInput;
+      })(),
+      write: () => {
+        throw sentinel;
+      },
+    });
+    await expect(failOp).rejects.toBe(sentinel);
+    releaseInput();
+
+    // 3. Request ID remains owned until response write completes, and duplicate uses id: null.
+    let releaseBlocked!: () => void;
+    const blockedGate = new Promise<void>((resolve) => {
+      releaseBlocked = resolve;
+    });
+    let firstWriteOpen!: () => void;
+    const firstWriteReady = new Promise<void>((resolve) => {
+      firstWriteOpen = resolve;
+    });
+    let firstHandled!: () => void;
+    const firstHandledReady = new Promise<void>((resolve) => {
+      firstHandled = resolve;
+    });
+    let handleCount = 0;
+    const idFrames: Record<string, unknown>[] = [];
+    const idOp = serveSmsMcpStdio(
+      {
+        async handle(msg) {
+          handleCount += 1;
+          firstHandled();
+          return { jsonrpc: "2.0", id: (msg as { id: number }).id, result: {} };
+        },
+      },
+      {
+        input: (async function* () {
+          yield "[]\n";
+          await firstWriteReady;
+          yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n';
+          await firstHandledReady;
+          await new Promise((resolve) => setImmediate(resolve));
+          yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n';
+          await new Promise((resolve) => setImmediate(resolve));
+          releaseBlocked();
+        })(),
+        write: async (line) => {
+          firstWriteOpen();
+          await blockedGate;
+          idFrames.push(JSON.parse(line) as Record<string, unknown>);
+        },
+        maxInFlight: 2,
+      },
+    );
+    await idOp;
+    expect(handleCount).toBe(1);
+    expect(idFrames.filter((frame) => frame["id"] === 1 && frame["result"] !== undefined)).toHaveLength(1);
+    expect(idFrames.some((frame) => frame["id"] === null && (frame["error"] as { message?: string })?.message === "Duplicate request id")).toBe(true);
+
+    // 4. Throwing custom handler converts to -32603 without unhandled rejection.
+    const errFrames: Record<string, unknown>[] = [];
+    await serveSmsMcpStdio(
+      {
+        async handle(msg) {
+          const id = (msg as { id: number }).id;
+          if (id === 1) throw new Error("boom");
+          return { jsonrpc: "2.0", id, result: {} };
+        },
+      },
+      {
+        input: (async function* () {
+          yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n';
+        })(),
+        write: (line) => {
+          errFrames.push(JSON.parse(line) as Record<string, unknown>);
+        },
+      },
+    );
+    expect(errFrames.find((f) => f["id"] === 1)).toMatchObject({ error: { code: JSON_RPC_ERROR_CODES.internalError } });
+    expect(errFrames.find((f) => f["id"] === 2)).toEqual({ jsonrpc: "2.0", id: 2, result: {} });
   });
 });

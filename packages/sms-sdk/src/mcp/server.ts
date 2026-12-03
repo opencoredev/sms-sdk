@@ -73,7 +73,10 @@ const DEFAULT_INSTRUCTIONS =
   "SMS SDK tools. Call sms_capabilities first to inspect configured providers and limits. " +
   "Use sms_validate and sms_estimate_segments for free local checks. " +
   "sms_send returns a dry-run preview until called with confirmSend: true on a server with allowLiveSend enabled; " +
-  "always set a deterministic idempotencyKey per logical message, and never resend automatically after HandoffUnknownError (retrySafe: false).";
+  "pass a deterministic idempotencyKey per logical message (coalesces concurrent calls in-process, and deduplicates across calls when the server's SmsClient configures an IdempotencyStore), " +
+  "and never resend automatically after HandoffUnknownError (retrySafe: false).";
+
+const VALIDITY_PERIOD_SEC_MIN = 1;
 
 const SENDER_SCHEMA: Record<string, unknown> = {
   oneOf: [
@@ -123,7 +126,7 @@ const MESSAGE_PROPERTIES: Record<string, unknown> = {
   },
   validityPeriodSec: {
     type: "integer",
-    minimum: 1,
+    minimum: VALIDITY_PERIOD_SEC_MIN,
     description: "Optional delivery validity window in seconds.",
   },
   webhookUrl: {
@@ -263,7 +266,15 @@ export function classifyJsonRpcEnvelope(raw: unknown): JsonRpcEnvelope {
       const hasResult = Object.hasOwn(raw, "result");
       const hasError = Object.hasOwn(raw, "error");
       const validResponseId = hasId && (isRequestId(id) || id === null);
-      const validErrorObject = hasError && isPlainObject(raw["error"]);
+      const rawError = hasError ? raw["error"] : undefined;
+      const validErrorObject =
+        hasError &&
+        isPlainObject(rawError) &&
+        Object.hasOwn(rawError, "code") &&
+        typeof rawError["code"] === "number" &&
+        Number.isSafeInteger(rawError["code"]) &&
+        Object.hasOwn(rawError, "message") &&
+        typeof rawError["message"] === "string";
       if (validResponseId && ((hasResult && !hasError) || (!hasResult && validErrorObject))) {
         return { kind: "response" };
       }
@@ -413,7 +424,7 @@ function parseMessageArgs(args: Record<string, unknown>): ParsedMessageArgs {
     if (!isPlainObject(rawMap)) {
       return { ok: false, message: "fromByAdapter must be a plain object" };
     }
-    const entries: Record<string, SmsFrom> = {};
+    const entries = Object.create(null) as Record<string, SmsFrom>;
     for (const key of Object.keys(rawMap)) {
       const parsedEntry = parseSenderArg(rawMap[key]);
       if (!parsedEntry.ok) {
@@ -451,10 +462,18 @@ function parseMessageArgs(args: Record<string, unknown>): ParsedMessageArgs {
 
   let validityPeriodSec: number | undefined;
   if (Object.hasOwn(args, "validityPeriodSec") && args["validityPeriodSec"] !== undefined) {
-    if (typeof args["validityPeriodSec"] !== "number") {
-      return { ok: false, message: "validityPeriodSec must be a number" };
+    const rawValidity = args["validityPeriodSec"];
+    if (
+      typeof rawValidity !== "number" ||
+      !Number.isSafeInteger(rawValidity) ||
+      rawValidity < VALIDITY_PERIOD_SEC_MIN
+    ) {
+      return {
+        ok: false,
+        message: `validityPeriodSec must be an integer of at least ${VALIDITY_PERIOD_SEC_MIN}`,
+      };
     }
-    validityPeriodSec = args["validityPeriodSec"];
+    validityPeriodSec = rawValidity;
   }
 
   let webhookUrl: string | undefined;
@@ -604,7 +623,7 @@ export function createSmsMcpServer(
           return { kind: "invalid_params", message: parsed.message };
         }
         const validation = client.validate(parsed.input);
-        if (!validation.supported || validation.issues.length > 0) {
+        if (!validation.supported) {
           return {
             kind: "ok",
             outcome: {
@@ -740,19 +759,51 @@ export function createSmsMcpServer(
 
   return {
     async handle(message, context = {}) {
-      if (!Array.isArray(message)) {
-        return handleSingle(message, context);
-      }
-      if (message.length === 0) {
+      let isBatch = false;
+      let length = 0;
+      try {
+        if (Array.isArray(message)) {
+          isBatch = true;
+          const rawLength: unknown = message.length;
+          if (
+            typeof rawLength !== "number" ||
+            !Number.isInteger(rawLength) ||
+            rawLength < 0 ||
+            rawLength > 0xffff_ffff
+          ) {
+            return jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request");
+          }
+          length = rawLength;
+        }
+      } catch {
         return jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request");
       }
-      const responses = await Promise.all(
-        message.map((item) =>
-          Array.isArray(item)
-            ? jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request")
-            : handleSingle(item, context),
-        ),
-      );
+
+      if (!isBatch) {
+        return handleSingle(message, context);
+      }
+      if (length === 0) {
+        return jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request");
+      }
+
+      const batch = message as readonly unknown[];
+      const tasks: Promise<Record<string, unknown> | undefined>[] = new Array(length);
+      for (let index = 0; index < length; index += 1) {
+        tasks[index] = (async () => {
+          let item: unknown;
+          try {
+            item = batch[index];
+            if (Array.isArray(item)) {
+              return jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request");
+            }
+          } catch {
+            return jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request");
+          }
+          return handleSingle(item, context);
+        })();
+      }
+
+      const responses = await Promise.all(tasks);
       const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
       return answered.length === 0 ? undefined : answered;
     },

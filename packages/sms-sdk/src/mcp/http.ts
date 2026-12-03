@@ -56,62 +56,196 @@ function parseMediaTypeEssence(header: string | null): string {
   return (semi === -1 ? header : header.slice(0, semi)).trim().toLowerCase();
 }
 
+const HTTP_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const RFC_QVALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
+
 type MediaRange = {
   readonly type: string;
   readonly subtype: string;
+  readonly params: ReadonlyMap<string, string>;
   readonly q: number;
 };
 
+type OfferedRepresentation = {
+  readonly type: string;
+  readonly subtype: string;
+  readonly params: Readonly<Record<string, string>>;
+};
+
+const OFFERED_JSON: OfferedRepresentation = {
+  type: "application",
+  subtype: "json",
+  params: { charset: "utf-8" },
+};
+
+const OFFERED_SSE: OfferedRepresentation = {
+  type: "text",
+  subtype: "event-stream",
+  params: {},
+};
+
+function splitRespectingQuotes(input: string, separator: "," | ";"): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (inQuotes) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === separator) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(input.slice(start));
+  return parts;
+}
+
+function unquoteParamValue(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  if (!trimmed.startsWith('"')) {
+    return HTTP_TOKEN.test(trimmed) ? trimmed : undefined;
+  }
+  if (trimmed.length < 2 || !trimmed.endsWith('"')) {
+    return undefined;
+  }
+  let out = "";
+  let escaped = false;
+  for (let i = 1; i < trimmed.length - 1; i += 1) {
+    const ch = trimmed[i];
+    if (ch === undefined) break;
+    if (escaped) {
+      out += ch;
+      escaped = false;
+    } else if (ch === "\\") {
+      escaped = true;
+    } else if (ch === '"') {
+      return undefined;
+    } else {
+      out += ch;
+    }
+  }
+  return escaped ? undefined : out;
+}
+
 function parseAcceptRanges(header: string): readonly MediaRange[] {
   const ranges: MediaRange[] = [];
-  for (const part of header.split(",")) {
+  for (const part of splitRespectingQuotes(header, ",")) {
     const trimmed = part.trim();
     if (trimmed.length === 0) continue;
-    const segments = trimmed.split(";");
+    const segments = splitRespectingQuotes(trimmed, ";");
     const essence = (segments[0] ?? "").trim().toLowerCase();
     const slash = essence.indexOf("/");
     if (slash <= 0 || slash === essence.length - 1) continue;
     const type = essence.slice(0, slash).trim();
     const subtype = essence.slice(slash + 1).trim();
+    if (!HTTP_TOKEN.test(type) || !HTTP_TOKEN.test(subtype)) continue;
+    if (type === "*" && subtype !== "*") continue;
+
+    const params = new Map<string, string>();
     let q = 1;
+    let valid = true;
     for (let i = 1; i < segments.length; i += 1) {
       const param = (segments[i] ?? "").trim();
-      const eq = param.indexOf("=");
-      if (eq <= 0) continue;
-      const key = param.slice(0, eq).trim().toLowerCase();
-      if (key !== "q") continue;
-      const rawQ = param.slice(eq + 1).trim();
-      const parsed = Number(rawQ);
-      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
-        q = parsed;
-      } else {
-        q = 0;
+      if (param.length === 0) {
+        valid = false;
+        break;
       }
-      break;
+      const eq = param.indexOf("=");
+      if (eq <= 0) {
+        valid = false;
+        break;
+      }
+      const key = param.slice(0, eq).trim().toLowerCase();
+      if (!HTTP_TOKEN.test(key)) {
+        valid = false;
+        break;
+      }
+      const rawValue = param.slice(eq + 1).trim();
+      if (key === "q") {
+        if (!RFC_QVALUE.test(rawValue)) {
+          valid = false;
+          break;
+        }
+        q = Number(rawValue);
+        // RFC 9110 §12.5.1: parameters after `q` are accept-ext, not media-type parameters.
+        break;
+      }
+      const parsedValue = unquoteParamValue(rawValue);
+      if (parsedValue === undefined) {
+        valid = false;
+        break;
+      }
+      params.set(key, parsedValue);
     }
-    ranges.push({ type, subtype, q });
+    if (!valid) continue;
+    ranges.push({ type, subtype, params, q });
   }
   return ranges;
 }
 
-function qualityFor(ranges: readonly MediaRange[], targetType: string, targetSubtype: string): number {
-  let bestSpecificity = -1;
+function paramsMatch(rangeParams: ReadonlyMap<string, string>, offeredParams: Readonly<Record<string, string>>): boolean {
+  for (const [key, value] of rangeParams) {
+    if (!Object.hasOwn(offeredParams, key)) {
+      return false;
+    }
+    const offered = offeredParams[key];
+    if (offered === undefined) {
+      return false;
+    }
+    if (key === "charset") {
+      if (value.toLowerCase() !== offered.toLowerCase()) {
+        return false;
+      }
+    } else if (value !== offered) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function qualityFor(ranges: readonly MediaRange[], offered: OfferedRepresentation): number {
+  let bestBase = -1;
+  let bestParamCount = -1;
   let bestQ = 0;
   for (const range of ranges) {
-    let specificity = -1;
-    if (range.type === targetType && range.subtype === targetSubtype) {
-      specificity = 3;
-    } else if (range.type === targetType && range.subtype === "*") {
-      specificity = 2;
+    let base = -1;
+    if (range.type === offered.type && range.subtype === offered.subtype) {
+      base = 3;
+    } else if (range.type === offered.type && range.subtype === "*") {
+      base = 2;
     } else if (range.type === "*" && range.subtype === "*") {
-      specificity = 1;
+      base = 1;
     }
-    if (specificity > bestSpecificity || (specificity === bestSpecificity && range.q > bestQ)) {
-      bestSpecificity = specificity;
+    if (base === -1 || !paramsMatch(range.params, offered.params)) {
+      continue;
+    }
+    const paramCount = range.params.size;
+    if (
+      base > bestBase ||
+      (base === bestBase && paramCount > bestParamCount) ||
+      (base === bestBase && paramCount === bestParamCount && range.q > bestQ)
+    ) {
+      bestBase = base;
+      bestParamCount = paramCount;
       bestQ = range.q;
     }
   }
-  return bestSpecificity === -1 ? 0 : bestQ;
+  return bestBase === -1 ? 0 : bestQ;
 }
 
 function negotiateAccept(header: string | null): "json" | "sse" | "not_acceptable" {
@@ -122,8 +256,8 @@ function negotiateAccept(header: string | null): "json" | "sse" | "not_acceptabl
   if (ranges.length === 0) {
     return "not_acceptable";
   }
-  const jsonQ = qualityFor(ranges, "application", "json");
-  const sseQ = qualityFor(ranges, "text", "event-stream");
+  const jsonQ = qualityFor(ranges, OFFERED_JSON);
+  const sseQ = qualityFor(ranges, OFFERED_SSE);
   if (jsonQ === 0 && sseQ === 0) {
     return "not_acceptable";
   }
