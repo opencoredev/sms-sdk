@@ -58,6 +58,15 @@ try {
 }
 ```
 
+`createSmsMcpServer(client, options?)` accepts:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `name` | `"sms-sdk"` | Reported as `serverInfo.name` in `initialize`. |
+| `version` | Package version | Reported as `serverInfo.version` in `initialize`. |
+| `instructions` | Built-in safety summary | Guidance returned to MCP clients in `initialize`. |
+| `allowLiveSend` | `false` | Allows `sms_send` to call `client.send()` when `confirmSend: true` is also set on the tool call. |
+
 `createStdioLineWriter` wraps any Node or Bun writable stream with `"drain"` backpressure and stream `"error"` handling. `serveSmsMcpStdio` frames newline-delimited JSON-RPC messages, bounds message size (`maxMessageBytes`, default 1 MiB) and concurrency (`maxInFlight`, default 16; `maxQueued`, default 256), and honors `notifications/cancelled`.
 
 ## Streamable HTTP handler
@@ -65,18 +74,46 @@ try {
 Mount the stateless Web `Request -> Response` handler in Next.js, Hono, Bun, Deno, or Cloudflare Workers:
 
 ```ts
+import { timingSafeEqual } from "node:crypto";
 import { createSmsMcpHttpHandler, createSmsMcpServer } from "@opencoredev/sms-sdk/mcp";
 import { sms } from "./sms";
+
+const expectedToken = process.env.MCP_TOKEN;
+if (!expectedToken) {
+  throw new Error("MCP_TOKEN is required");
+}
+const expectedHeader = Buffer.from(`Bearer ${expectedToken}`);
+
+function authorizeRequest(request: Request): boolean {
+  const actual = request.headers.get("authorization");
+  if (actual === null) return false;
+  const actualBytes = Buffer.from(actual);
+  return actualBytes.length === expectedHeader.length && timingSafeEqual(actualBytes, expectedHeader);
+}
 
 const server = createSmsMcpServer(sms, { allowLiveSend: false });
 
 export const POST = createSmsMcpHttpHandler(server, {
-  authorize: (request) => request.headers.get("authorization") === `Bearer ${process.env.MCP_TOKEN ?? ""}`,
+  authorize: authorizeRequest,
   allowedOrigins: ["https://app.example.com"],
 });
 ```
 
-`createSmsMcpHttpHandler` requires an `authorize` callback that runs before reading the request body, rejects unlisted `Origin` headers with `403` to block DNS rebinding (browser clients on another origin still need CORS headers in your hosting router), enforces `POST` (`405`), `application/json` (`415`), `Accept` negotiation (`406`), a 1 MiB body limit (`maxBodyBytes`, `413`), and bounded concurrency on legacy JSON-RPC batches (`maxBatchConcurrency`, default 16, max 100), rejects JSON-RPC batches on `MCP-Protocol-Version: 2025-06-18` (`400`), and answers JSON or `text/event-stream` according to `Accept`.
+`authorize` must fail closed when credentials are missing or misconfigured (never fall back to an empty string) and runs before reading the request body. Unlisted `Origin` headers are rejected with `403` to block DNS rebinding; browser clients on another origin still need CORS headers in your hosting router. `maxBodyBytes` defaults to 1 MiB and `maxBatchConcurrency` bounds legacy JSON-RPC batch concurrency (default `16`, max `100`).
+
+| Status | Meaning |
+| --- | --- |
+| `200` | JSON-RPC response (or `text/event-stream` when `Accept` prefers SSE). |
+| `202` | Accepted JSON-RPC notification or client response (empty body). |
+| `400` | Invalid JSON, invalid UTF-8, unreadable body, unsupported `MCP-Protocol-Version`, or batch request on `2025-06-18`. |
+| `401` | `authorize` returned a value other than `true`. |
+| `403` | Request `Origin` header is not in `allowedOrigins`. |
+| `405` | Method other than `POST` (sets `Allow: POST`). |
+| `406` | `Accept` header disallows both `application/json` and `text/event-stream`. |
+| `413` | Request body exceeds `maxBodyBytes`. |
+| `415` | `Content-Type` is not `application/json`. |
+| `499` | Caller aborted `request.signal` before a response was produced. |
+| `500` | `authorize` threw or the server produced an unrecoverable internal error. |
 
 ## Exposed tools
 

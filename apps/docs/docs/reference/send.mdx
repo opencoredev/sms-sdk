@@ -253,7 +253,7 @@ type SendAttempt =
 Sends a batch of logical messages with bounded concurrency and returns one settled entry per message in exact input order. Per-message failures never reject the batch or discard accepted results, so you always know which recipients were accepted, rejected, or left unknown.
 
 ```ts
-import { HandoffUnknownError } from "@opencoredev/sms-sdk";
+import { HandoffUnknownError, isSmsError } from "@opencoredev/sms-sdk";
 import { sms } from "./sms";
 
 const settled = await sms.sendMany(
@@ -269,6 +269,8 @@ for (const item of settled) {
     console.log(item.index, item.result.providerId);
   } else if (item.error instanceof HandoffUnknownError) {
     console.error(item.index, "unknown outcome; reconcile before resending");
+  } else if (isSmsError(item.error)) {
+    console.error(item.index, item.error.code, "retrySafe:", item.error.retrySafe);
   }
 }
 ```

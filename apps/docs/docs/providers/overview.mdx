@@ -14,7 +14,7 @@ To send real messages through a provider adapter you need your own account with 
 | Your situation | Use |
 | --- | --- |
 | You already have an account and registered senders somewhere | That provider |
-| You need MMS | [Twilio](/providers/twilio), [Telnyx](/providers/telnyx), [Plivo](/providers/plivo), or [Bandwidth](/providers/bandwidth) |
+| You need MMS | [Twilio](/providers/twilio), [Telnyx](/providers/telnyx), [Plivo](/providers/plivo), or [Bandwidth](/providers/bandwidth) (0.2.0+) |
 | You need short codes | Twilio, Telnyx, Plivo, [Bandwidth](/providers/bandwidth), or [Sinch](/providers/sinch) |
 | You need scheduled sends from any sender | Telnyx or Sinch |
 | You need scheduling from a Twilio Messaging Service | Twilio |
@@ -41,7 +41,7 @@ None of the providers documents send idempotency for SMS, so no adapter has nati
 
 | | Twilio | Telnyx | Plivo | Vonage (JWT) | Vonage (Basic) | Bandwidth | Sinch |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| MMS (`mediaUrls`) | ✅ max 10 | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ |
+| MMS (`mediaUrls`) | ✅ max 10 | ✅ | ✅ | ❌ | ❌ | ✅ (0.2.0+) | ❌ |
 | Scheduling (`sendAt`) | ✅ Messaging Service only | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
 | Validity period (`validityPeriodSec`) | 1 to 36,000 s | ❌ | 5 to 10,799 s | 20 to 604,800 s | 20 to 604,800 s | ❌ | 1 to 2,592,000 s |
 | Per-message `webhookUrl` | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |

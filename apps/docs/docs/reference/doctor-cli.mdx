@@ -5,6 +5,17 @@ sidebar:
 description: "sms-sdk CLI reference: doctor, providers, send, lookup, webhooks verify, and the stdio MCP server with safe dry-run defaults."
 ---
 
+The `sms-sdk` CLI checks provider configuration, previews and sends messages with dry-run defaults, looks up delivery status, verifies webhook signatures locally, and runs the stdio MCP server.
+
+| Command | Since | Network calls | Purpose |
+| --- | --- | --- | --- |
+| [`sms-sdk doctor`](#usage) | `0.1.0` | Dry run by default (`--live` sends) | Check one provider's env vars, sender, and message encoding. |
+| [`sms-sdk providers`](#sms-sdk-providers---json) | `0.2.0` | None | List all six providers, capabilities, and env readiness. |
+| [`sms-sdk send`](#sms-sdk-send) | `0.2.0` | Dry run by default (`--live` sends) | Validate locally or send one guarded SMS/MMS message. |
+| [`sms-sdk lookup`](#sms-sdk-lookup) | `0.2.0` | Read-only lookup | Query delivery status by `providerId`. |
+| [`sms-sdk webhooks verify`](#sms-sdk-webhooks-verify) | `0.2.0` | None | Verify a webhook signature and print normalized events. |
+| [`sms-sdk mcp`](#sms-sdk-mcp) | `0.2.0` | Dry run by default (`--allow-live-send`) | Start the zero-dependency stdio MCP server. |
+
 `sms-sdk doctor` checks one provider's configuration from your environment variables and previews a message's encoding. By default it is a dry run that makes no network calls and sends nothing. It sends only with `--live` and explicit confirmation of the recipient and sender.
 
 ```bash
@@ -42,7 +53,7 @@ sms-sdk doctor --adapter <twilio|telnyx|plivo|vonage|bandwidth|sinch> [options]
 | `--from <sender>` | Sender to validate instead of the configured one. `+…` is a phone number, 3 to 8 digits a short code, anything else an alphanumeric sender ID. |
 | `--live` | Send one real, billable message. Requires `--to`, `--confirm-to`, and `--confirm-from`. |
 | `--confirm-to <+E164>` | Must equal `--to` when `--live` is set. |
-| `--confirm-from <sender>` | Must equal the sender in use, as printed, from `--from` or the environment. |
+| `--confirm-from <sender>` | Must equal the full sending value (`--from`, `<PROVIDER>_FROM`, `TWILIO_MESSAGING_SERVICE_SID`, or `PLIVO_POWERPACK_UUID`), not the masked `sender: +1********01` line printed in output. |
 | `--help` | Show usage. |
 
 The CLI reads the process environment and does not load `.env` files. Export them first, for example with `set -a; source .env; set +a` in a POSIX shell.
@@ -78,7 +89,7 @@ npx @opencoredev/sms-sdk doctor --adapter twilio --live \
   --to +14155550123 --confirm-to +14155550123 --confirm-from +15550100001
 ```
 
-The live send runs only when every dry-run check passed, `--to` is E.164, `--confirm-to` equals `--to`, and `--confirm-from` equals the sender that will be used. It sends exactly one message and prints the provider's message ID and delivery status, or the error `code`, message, and `retrySafe`. It costs one message at your provider's rates.
+The live send runs only when every dry-run check passed, `--to` is E.164, `--confirm-to` equals `--to`, and `--confirm-from` equals the exact unmasked sender value that will be used (`--from`, `<PROVIDER>_FROM`, `TWILIO_MESSAGING_SERVICE_SID`, or `PLIVO_POWERPACK_UUID`). It sends exactly one message and prints the provider's message ID and delivery status, or the error `code`, message, and `retrySafe`. It costs one message at your provider's rates.
 
 ## Output labels and exit codes
 
