@@ -701,7 +701,11 @@ export function isFallbackEligible(category: RejectionCategory): boolean {
   }
 }
 
-/** Type guard for any error thrown by this SDK. */
+/** Type guard for any error thrown by this SDK. Safe on arbitrary values, including revoked Proxies. */
 export function isSmsError(error: unknown): error is SmsError {
-  return error instanceof SmsError;
+  try {
+    return error instanceof SmsError;
+  } catch {
+    return false;
+  }
 }

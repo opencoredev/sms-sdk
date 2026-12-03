@@ -172,7 +172,7 @@ export type SmsSendManyOptions = {
 
 /**
  * One settled entry from {@link SmsClient.sendMany}, preserving input order.
- * On failure, `error` is usually an {@link SmsError} subclass, though custom
+ * On failure, `error` is usually an `SmsError` subclass, though custom
  * `beforeSend` hooks may throw arbitrary values; narrow with `isSmsError(item.error)`.
  */
 export type SmsSendManyItemResult =

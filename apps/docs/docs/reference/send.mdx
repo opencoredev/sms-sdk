@@ -267,10 +267,12 @@ const settled = await sms.sendMany(
 for (const item of settled) {
   if (item.ok) {
     console.log(item.index, item.result.providerId);
-  } else if (item.error instanceof HandoffUnknownError) {
-    console.error(item.index, "unknown outcome; reconcile before resending");
   } else if (isSmsError(item.error)) {
-    console.error(item.index, item.error.code, "retrySafe:", item.error.retrySafe);
+    if (item.error instanceof HandoffUnknownError) {
+      console.error(item.index, "unknown outcome; reconcile before resending");
+    } else {
+      console.error(item.index, item.error.code, "retrySafe:", item.error.retrySafe);
+    }
   }
 }
 ```

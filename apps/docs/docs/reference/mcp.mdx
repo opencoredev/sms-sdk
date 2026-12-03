@@ -99,7 +99,7 @@ export const POST = createSmsMcpHttpHandler(server, {
 });
 ```
 
-`authorize` must fail closed when credentials are missing or misconfigured (never fall back to an empty string) and runs before reading the request body. Unlisted `Origin` headers are rejected with `403` to block DNS rebinding; browser clients on another origin still need CORS headers in your hosting router. `maxBodyBytes` defaults to 1 MiB and `maxBatchConcurrency` bounds legacy JSON-RPC batch concurrency (default `16`, max `100`).
+`authorize` must fail closed when credentials are missing or misconfigured (never fall back to an empty string) and runs before reading the request body. The example above uses `node:crypto`, `Buffer`, and `process.env`; on Cloudflare Workers with older compatibility dates, enable the `nodejs_compat` compatibility flag (or use your runtime's secret bindings and Web Crypto). Unlisted `Origin` headers are rejected with `403` to block DNS rebinding; browser clients on another origin still need CORS headers in your hosting router. `maxBodyBytes` defaults to 1 MiB and `maxBatchConcurrency` bounds legacy JSON-RPC batch concurrency (default `16`, max `100`).
 
 | Status | Meaning |
 | --- | --- |

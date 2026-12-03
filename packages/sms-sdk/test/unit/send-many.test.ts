@@ -5,6 +5,7 @@ import {
   HandoffUnknownError,
   InvalidMessageError,
   InvalidRecipientError,
+  isSmsError,
   memoryIdempotencyStore,
   PolicyRejectedError,
   ProviderRejectedError,
@@ -320,6 +321,7 @@ describe("sms.sendMany", () => {
     const settledRevoked = await sms.sendMany(withRevokedThrow);
     expect(settledRevoked.map((entry) => entry.ok)).toEqual([true, false, true]);
     expect(settledRevoked[1]?.ok === false && settledRevoked[1].error instanceof InvalidMessageError).toBe(true);
+    expect(isSmsError(revokedThrow.proxy)).toBe(false);
 
     // Pre-aborted batch returns one SendAbortedError per item without invoking any input getters.
     const preAborted = new AbortController();

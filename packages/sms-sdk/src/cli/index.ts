@@ -139,13 +139,26 @@ function splitFlagToken(token: string): { readonly flag: string; readonly inline
   return { flag: token, inlineValue: undefined };
 }
 
+function normalizeWhatwgUrlInput(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) <= 0x20) {
+    start += 1;
+  }
+  while (end > start && value.charCodeAt(end - 1) <= 0x20) {
+    end -= 1;
+  }
+  return value.slice(start, end).replace(/[\t\n\r]/g, "");
+}
+
 function parseHttpUrl(value: string, flagName: string): { readonly ok: true; readonly url: string } | { readonly ok: false; readonly message: string } {
   try {
+    const normalized = normalizeWhatwgUrlInput(value);
     const parsed = new URL(value);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       return { ok: false, message: `${flagName} must be an absolute http or https URL` };
     }
-    if (parsed.username.length > 0 || parsed.password.length > 0 || /^https?:[\\/]*[^\\/?#]*@/i.test(value)) {
+    if (parsed.username.length > 0 || parsed.password.length > 0 || /^https?:[\\/]*[^\\/?#]*@/i.test(normalized)) {
       return { ok: false, message: `${flagName} must not include embedded credentials` };
     }
     return { ok: true, url: value };
