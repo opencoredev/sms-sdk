@@ -216,6 +216,10 @@ const footerColumns = [
           <a class="docs u" href="/getting-started/quick-start">Read the docs</a>
           <span class="sr-only" data-prompt-status role="status"></span>
         </div>
+        <p class="install">
+          <code>npm install @opencoredev/sms-sdk</code>
+          <span>An MIT-licensed library, not an SMS provider: it sends through your own provider account and charges nothing per message.</span>
+        </p>
       </section>
 
       <section class="run" aria-label="An example send where Twilio rejects the sender and Telnyx accepts the message">
@@ -484,6 +488,20 @@ const footerColumns = [
     color: var(--muted);
     max-width: 540px;
     margin: 0 0 36px;
+  }
+  .install {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 14px;
+    margin: 28px 0 0;
+    max-width: 640px;
+    font-size: 14px;
+    color: var(--muted);
+  }
+  .install code {
+    color: var(--text);
+    user-select: all;
   }
   .actions {
     display: flex;
