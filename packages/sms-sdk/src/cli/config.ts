@@ -1,11 +1,11 @@
-import type { SmsAdapter, SmsFrom } from "../core/adapters.js";
+import type { AdapterSupport, SmsAdapter, SmsCapabilities, SmsFrom } from "../core/adapters.js";
 import type { FetchLike } from "../core/http.js";
-import { plivo } from "../providers/plivo.js";
-import { telnyx } from "../providers/telnyx.js";
-import { twilio } from "../providers/twilio.js";
-import { vonage } from "../providers/vonage.js";
-import { bandwidth } from "../providers/bandwidth.js";
-import { sinch } from "../providers/sinch.js";
+import { PLIVO_CAPABILITIES, PLIVO_SUPPORT_NOTES, plivo } from "../providers/plivo.js";
+import { TELNYX_CAPABILITIES, telnyx } from "../providers/telnyx.js";
+import { TWILIO_CAPABILITIES, twilio } from "../providers/twilio.js";
+import { VONAGE_JWT_CAPABILITIES, VONAGE_SUPPORT_NOTES, vonage } from "../providers/vonage.js";
+import { BANDWIDTH_CAPABILITIES, BANDWIDTH_SUPPORT_NOTES, bandwidth } from "../providers/bandwidth.js";
+import { SINCH_CAPABILITIES, SINCH_SUPPORT_NOTES, sinch } from "../providers/sinch.js";
 
 /** Providers the doctor CLI can check. */
 export const DOCTOR_PROVIDERS = ["twilio", "telnyx", "plivo", "vonage", "bandwidth", "sinch"] as const;
@@ -50,6 +50,82 @@ export const PROVIDER_ENV: Readonly<
 };
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+/** Static catalog metadata for a built-in provider, usable offline without credentials. */
+export type ProviderCatalogEntry = {
+  readonly name: DoctorProvider;
+  readonly support: AdapterSupport;
+  readonly capabilities: SmsCapabilities;
+  readonly messageLookup: boolean;
+  readonly webhookAuth: string;
+  readonly requiredEnv: readonly (readonly string[])[];
+  readonly optionalEnv: readonly string[];
+};
+
+/** Offline metadata for all six built-in providers. */
+export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze([
+  {
+    name: "twilio",
+    support: { status: "supported", notes: [] },
+    capabilities: TWILIO_CAPABILITIES,
+    messageLookup: true,
+    webhookAuth: "HMAC-SHA1 (X-Twilio-Signature)",
+    requiredEnv: PROVIDER_ENV.twilio.required,
+    optionalEnv: PROVIDER_ENV.twilio.optional,
+  },
+  {
+    name: "telnyx",
+    support: { status: "supported", notes: [] },
+    capabilities: TELNYX_CAPABILITIES,
+    messageLookup: true,
+    webhookAuth: "Ed25519 + 300s timestamp window",
+    requiredEnv: PROVIDER_ENV.telnyx.required,
+    optionalEnv: PROVIDER_ENV.telnyx.optional,
+  },
+  {
+    name: "plivo",
+    support: { status: "partial", notes: PLIVO_SUPPORT_NOTES },
+    capabilities: PLIVO_CAPABILITIES,
+    messageLookup: true,
+    webhookAuth: "HMAC-SHA256 V2 (URL + nonce)",
+    requiredEnv: PROVIDER_ENV.plivo.required,
+    optionalEnv: PROVIDER_ENV.plivo.optional,
+  },
+  {
+    name: "vonage",
+    support: { status: "partial", notes: VONAGE_SUPPORT_NOTES },
+    capabilities: VONAGE_JWT_CAPABILITIES,
+    messageLookup: true,
+    webhookAuth: "HS256 JWT + payload_hash (JWT mode)",
+    requiredEnv: PROVIDER_ENV.vonage.required,
+    optionalEnv: PROVIDER_ENV.vonage.optional,
+  },
+  {
+    name: "bandwidth",
+    support: { status: "partial", notes: BANDWIDTH_SUPPORT_NOTES },
+    capabilities: BANDWIDTH_CAPABILITIES,
+    messageLookup: true,
+    webhookAuth: "HTTP Basic credentials",
+    requiredEnv: PROVIDER_ENV.bandwidth.required,
+    optionalEnv: PROVIDER_ENV.bandwidth.optional,
+  },
+  {
+    name: "sinch",
+    support: { status: "partial", notes: SINCH_SUPPORT_NOTES },
+    capabilities: SINCH_CAPABILITIES,
+    messageLookup: true,
+    webhookAuth: "HTTP Basic or HMAC-SHA256",
+    requiredEnv: PROVIDER_ENV.sinch.required,
+    optionalEnv: PROVIDER_ENV.sinch.optional,
+  },
+]);
+
+/** True when all required environment variable groups for a provider are non-empty. */
+export function isProviderEnvConfigured(provider: DoctorProvider, env: Env): boolean {
+  return PROVIDER_ENV[provider].required.every((group) =>
+    group.some((name) => (env[name] ?? "").length > 0),
+  );
+}
 
 /** Narrows a string to a {@link DoctorProvider}. */
 export function isDoctorProvider(value: string | undefined): value is DoctorProvider {
@@ -122,10 +198,21 @@ export function adapterFromEnv(provider: DoctorProvider, env: Env, fetcher: Fetc
       });
     case "plivo":
       return plivo({ authId: get("PLIVO_AUTH_ID"), authToken: get("PLIVO_AUTH_TOKEN"), ...common });
-    case "vonage":
+    case "vonage": {
+      const hasBasic = get("VONAGE_API_KEY").length > 0 && get("VONAGE_API_SECRET").length > 0;
+      const hasJwt = get("VONAGE_APPLICATION_ID").length > 0 && get("VONAGE_PRIVATE_KEY").length > 0;
+      if (hasJwt) {
+        return vonage({
+          applicationId: get("VONAGE_APPLICATION_ID"),
+          privateKey: get("VONAGE_PRIVATE_KEY"),
+          ...(hasBasic ? { reportsCredentials: { apiKey: get("VONAGE_API_KEY"), apiSecret: get("VONAGE_API_SECRET") } } : {}),
+          ...common,
+        });
+      }
       return get("VONAGE_API_KEY").length > 0
         ? vonage({ apiKey: get("VONAGE_API_KEY"), apiSecret: get("VONAGE_API_SECRET"), ...common })
         : vonage({ applicationId: get("VONAGE_APPLICATION_ID"), privateKey: get("VONAGE_PRIVATE_KEY"), ...common });
+    }
     case "bandwidth":
       return bandwidth({ userId: get("BANDWIDTH_USER_ID"), apiToken: get("BANDWIDTH_API_TOKEN"), apiSecret: get("BANDWIDTH_API_SECRET"), applicationId: get("BANDWIDTH_APPLICATION_ID"), ...common });
     case "sinch":

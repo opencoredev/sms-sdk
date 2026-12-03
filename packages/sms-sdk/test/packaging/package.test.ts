@@ -246,8 +246,17 @@ export const input: SmsSendInput = {
   });
 
   test("the CLI runs under Node from the installed package", () => {
-    const output = run("node", [join(consumerDir, "node_modules/@opencoredev/sms-sdk/dist/cli/bin.js"), "--help"], consumerDir);
-    expect(output).toContain("Usage: sms-sdk doctor");
+    const bin = join(consumerDir, "node_modules/@opencoredev/sms-sdk/dist/cli/bin.js");
+    const help = run("node", [bin, "--help"], consumerDir);
+    expect(help).toContain("Usage: sms-sdk <command>");
+    expect(help).toContain("doctor");
+    expect(help).toContain("providers");
+    expect(help).toContain("send");
+    expect(help).toContain("lookup");
+    expect(help).toContain("webhooks verify");
+    expect(help).toContain("mcp");
+    const providers = JSON.parse(run("node", [bin, "providers", "--json"], consumerDir)) as Array<{ name: string }>;
+    expect(providers.map((p) => p.name)).toEqual(["twilio", "telnyx", "plivo", "vonage", "bandwidth", "sinch"]);
   });
 });
 

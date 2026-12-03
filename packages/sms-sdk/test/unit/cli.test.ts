@@ -1,0 +1,290 @@
+import { describe, expect, test } from "bun:test";
+import { runCli } from "../../src/cli/index.js";
+import { generateTelnyxKeyPair, mockFetch, signedTelnyxRequest, signedTwilioRequest } from "../../src/testing/index.js";
+import { TWILIO_MESSAGE_SID, TWILIO_SID } from "../helpers.js";
+
+const twilioEnv = {
+  TWILIO_ACCOUNT_SID: TWILIO_SID,
+  TWILIO_AUTH_TOKEN: "super-secret-token",
+  TWILIO_FROM: "+15005550006",
+};
+
+type CliRun = { code: number; out: string; err: string; calls: number };
+
+async function cli(
+  argv: readonly string[],
+  options: {
+    env?: Record<string, string>;
+    reply?: { status: number; body: string | object };
+    stdin?: readonly string[];
+  } = {},
+): Promise<CliRun> {
+  const mock = mockFetch(options.reply ?? { status: 201, body: { sid: TWILIO_MESSAGE_SID, status: "queued" } });
+  const out: string[] = [];
+  const err: string[] = [];
+  async function* toStream(chunks: readonly string[]): AsyncGenerator<string> {
+    for (const chunk of chunks) yield chunk;
+  }
+  const code = await runCli({
+    argv,
+    env: options.env ?? {},
+    fetch: mock.fetch,
+    ...(options.stdin === undefined ? {} : { stdin: toStream(options.stdin) }),
+    io: {
+      stdout: (line) => out.push(line),
+      stderr: (line) => err.push(line),
+      writeRaw: (chunk) => out.push(chunk.replace(/\n$/, "")),
+    },
+  });
+  return { code, out: out.join("\n"), err: err.join("\n"), calls: mock.calls.length };
+}
+
+describe("sms-sdk providers", () => {
+  test("lists all 6 built-in providers and reports env configuration status", async () => {
+    const text = await cli(["providers"], { env: twilioEnv });
+    expect(text.code).toBe(0);
+    expect(text.out).toContain("twilio");
+    expect(text.out).toContain("[configured]");
+    expect(text.out).toContain("bandwidth");
+
+    const json = await cli(["providers", "--json"], { env: twilioEnv });
+    expect(json.code).toBe(0);
+    const parsed = JSON.parse(json.out) as Array<{ name: string; configured: boolean; capabilities: { mms: boolean } }>;
+    expect(parsed.map((p) => p.name)).toEqual(["twilio", "telnyx", "plivo", "vonage", "bandwidth", "sinch"]);
+    expect(parsed.find((p) => p.name === "twilio")?.configured).toBe(true);
+    expect(parsed.find((p) => p.name === "telnyx")?.configured).toBe(false);
+    expect(parsed.find((p) => p.name === "bandwidth")?.capabilities.mms).toBe(true);
+  });
+});
+
+describe("sms-sdk send", () => {
+  test("validates locally in dry-run mode without making network calls", async () => {
+    const run = await cli(["send", "--adapter", "twilio", "--to", "+14155550123", "--body", "Hello"], { env: twilioEnv });
+    expect(run.code).toBe(0);
+    expect(run.calls).toBe(0);
+    expect(run.out).toContain("dry run, no network calls");
+    expect(run.out).not.toContain("+14155550123");
+    expect(run.out).not.toContain("super-secret-token");
+  });
+
+  test("returns structured JSON in dry-run and live modes with confirmation gate", async () => {
+    const blocked = await cli(
+      ["send", "--adapter", "twilio", "--to", "+14155550123", "--body", "Hello", "--live"],
+      { env: twilioEnv },
+    );
+    expect(blocked.code).toBe(2);
+    expect(blocked.calls).toBe(0);
+
+    const live = await cli(
+      [
+        "send",
+        "--adapter",
+        "twilio",
+        "--to",
+        "+14155550123",
+        "--body",
+        "Hello",
+        "--live",
+        "--confirm-to",
+        "+14155550123",
+        "--confirm-from",
+        "+15005550006",
+        "--json",
+      ],
+      { env: twilioEnv },
+    );
+    expect(live.code).toBe(0);
+    expect(live.calls).toBe(1);
+    const parsed = JSON.parse(live.out) as { ok: boolean; dryRun: boolean; result: { providerId: string } };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.dryRun).toBe(false);
+    expect(parsed.result.providerId).toBe(TWILIO_MESSAGE_SID);
+  });
+});
+
+describe("sms-sdk lookup", () => {
+  test("looks up a sent message and formats found, not_found, and errors", async () => {
+    const found = await cli(["lookup", "--adapter", "twilio", "--id", TWILIO_MESSAGE_SID, "--json"], {
+      env: twilioEnv,
+      reply: { status: 200, body: { sid: TWILIO_MESSAGE_SID, status: "delivered" } },
+    });
+    expect(found.code).toBe(0);
+    expect(found.calls).toBe(1);
+    expect(JSON.parse(found.out)).toMatchObject({
+      ok: true,
+      found: true,
+      status: { provider: "twilio", providerId: TWILIO_MESSAGE_SID, delivery: "delivered" },
+    });
+
+    const missing = await cli(["lookup", "--adapter", "twilio", "--id", TWILIO_MESSAGE_SID], {
+      env: twilioEnv,
+      reply: { status: 404, body: { code: 20404, message: "not found" } },
+    });
+    expect(missing.code).toBe(0);
+    expect(missing.out).toContain("[not found]");
+
+    const failed = await cli(["lookup", "--adapter", "twilio", "--id", TWILIO_MESSAGE_SID], {
+      env: twilioEnv,
+      reply: { status: 500, body: { message: "boom" } },
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.err).toContain("message_lookup");
+  });
+});
+
+describe("sms-sdk webhooks verify", () => {
+  test("verifies a signed Twilio webhook", async () => {
+    const url = "https://example.com/webhooks/twilio";
+    const req = await signedTwilioRequest({
+      authToken: "tw-secret",
+      url,
+      params: { MessageSid: TWILIO_MESSAGE_SID, MessageStatus: "delivered" },
+    });
+    const body = await req.text();
+    const sig = req.headers.get("x-twilio-signature") ?? "";
+
+    const ok = await cli([
+      "webhooks",
+      "verify",
+      "--provider",
+      "twilio",
+      "--url",
+      url,
+      "--header",
+      `x-twilio-signature:${sig}`,
+      "--header",
+      "content-type:application/x-www-form-urlencoded",
+      "--body",
+      body,
+      "--auth-token",
+      "tw-secret",
+      "--json",
+    ]);
+    expect(ok.code).toBe(0);
+    expect(JSON.parse(ok.out)).toMatchObject({
+      ok: true,
+      count: 1,
+      events: [{ type: "message.delivered", providerId: TWILIO_MESSAGE_SID }],
+    });
+
+    const bad = await cli([
+      "webhooks",
+      "verify",
+      "--provider",
+      "twilio",
+      "--url",
+      url,
+      "--header",
+      "x-twilio-signature:invalid",
+      "--body",
+      body,
+      "--auth-token",
+      "tw-secret",
+    ]);
+    expect(bad.code).toBe(1);
+    expect(bad.err).toContain("webhook_signature");
+  });
+
+  test("verifies a Telnyx Ed25519 webhook read from stdin (--body -)", async () => {
+    const keys = await generateTelnyxKeyPair();
+    const req = await signedTelnyxRequest({
+      privateKey: keys.privateKey,
+      url: "https://example.com/webhooks/telnyx",
+      body: { data: { event_type: "message.finalized", id: "evt-1", payload: { id: "msg-1", to: [{ status: "delivered" }] } } },
+    });
+    const raw = await req.text();
+    const run = await cli(
+      [
+        "webhooks",
+        "verify",
+        "--provider",
+        "telnyx",
+        "--header",
+        `telnyx-signature-ed25519:${req.headers.get("telnyx-signature-ed25519") ?? ""}`,
+        "--header",
+        `telnyx-timestamp:${req.headers.get("telnyx-timestamp") ?? ""}`,
+        "--body",
+        "-",
+        "--public-key",
+        keys.publicKey,
+        "--json",
+      ],
+      { stdin: [raw] },
+    );
+    expect(run.code).toBe(0);
+    expect(JSON.parse(run.out)).toMatchObject({
+      ok: true,
+      count: 1,
+      events: [{ type: "message.delivered", providerId: "msg-1" }],
+    });
+  });
+
+  test("verifies a multi-event Bandwidth batch webhook", async () => {
+    const batch = JSON.stringify([
+      { type: "message-delivered", message: { id: "bw-1", to: ["+14155550101"], from: "+15005550006" } },
+      { type: "message-failed", errorCode: 4720, message: { id: "bw-2", to: ["+14155550102"], from: "+15005550006" } },
+    ]);
+    const run = await cli([
+      "webhooks",
+      "verify",
+      "--provider",
+      "bandwidth",
+      "--header",
+      `authorization:Basic ${btoa("user:pass")}`,
+      "--body",
+      batch,
+      "--username",
+      "user",
+      "--password",
+      "pass",
+      "--json",
+    ]);
+    expect(run.code).toBe(0);
+    const parsed = JSON.parse(run.out) as { ok: boolean; count: number; events: Array<{ type: string }> };
+    expect(parsed.count).toBe(2);
+    expect(parsed.events.map((e) => e.type)).toEqual(["message.delivered", "message.undelivered"]);
+  });
+});
+
+describe("sms-sdk mcp", () => {
+  test("serves stdio MCP protocol for configured providers in dry-run mode by default", async () => {
+    const run = await cli(["mcp"], {
+      env: twilioEnv,
+      stdin: [
+        '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}\n',
+        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sms_capabilities","arguments":{}}}\n',
+      ],
+    });
+    expect(run.code).toBe(0);
+    expect(run.calls).toBe(0);
+    const messages = run.out
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(messages).toHaveLength(2);
+    expect(messages.find((m) => m["id"] === 1)).toMatchObject({
+      result: { serverInfo: { name: "sms-sdk" } },
+    });
+    expect(messages.find((m) => m["id"] === 2)).toMatchObject({
+      result: { isError: false, structuredContent: { ok: true, adapters: [{ name: "twilio" }] } },
+    });
+  });
+
+  test("exits 1 when no provider credentials are configured", async () => {
+    const run = await cli(["mcp"], { env: {}, stdin: [] });
+    expect(run.code).toBe(1);
+    expect(run.err).toContain("no SMS provider credentials");
+  });
+});
+
+describe("sms-sdk root dispatch", () => {
+  test("prints usage on --help and exits 2 on unknown command", async () => {
+    const help = await cli(["--help"]);
+    expect(help.code).toBe(0);
+    expect(help.out).toContain("Usage: sms-sdk <command>");
+
+    const unknown = await cli(["bogus"]);
+    expect(unknown.code).toBe(2);
+    expect(unknown.err).toContain('unknown command "bogus"');
+  });
+});
