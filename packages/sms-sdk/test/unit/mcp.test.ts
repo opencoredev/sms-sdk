@@ -1520,4 +1520,74 @@ describe("MCP round-2 hardening regressions", () => {
       expect(actual).toEqual([...expectedReplies]);
     }
   });
+
+  test("forwards non-cancellation stdio notifications (single and batch) through the handler queue without emitting replies", async () => {
+    const builtIn = createSmsMcpServer(createSmsClient({ adapters: [memory()] }));
+    const initReq = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+    };
+    const initialized = { jsonrpc: "2.0", method: "notifications/initialized" };
+    const listReq = { jsonrpc: "2.0", id: 2, method: "tools/list" };
+
+    for (const notifFrame of [initialized, [initialized]]) {
+      const seen: string[] = [];
+      let ready = false;
+      const out: Array<{ id?: unknown; result?: { tools?: unknown[] } }> = [];
+      await serveSmsMcpStdio(
+        {
+          async handle(msg, ctx) {
+            const m = msg as { method?: string; id?: number };
+            if (m.method) seen.push(m.method);
+            if (m.method === "notifications/initialized") {
+              ready = true;
+              return { jsonrpc: "2.0", id: 99, result: { ignored: true } };
+            }
+            if (m.method === "tools/list" && !ready) {
+              return { jsonrpc: "2.0", id: m.id, error: { code: -32002, message: "Server not initialized" } };
+            }
+            return builtIn.handle(msg, ctx);
+          },
+        },
+        {
+          maxInFlight: 1,
+          maxQueued: 8,
+          input: (async function* () {
+            for (const frame of [initReq, notifFrame, listReq]) {
+              yield `${JSON.stringify(frame)}\n`;
+            }
+          })(),
+          write: (line) => {
+            out.push(JSON.parse(line) as { id?: unknown; result?: { tools?: unknown[] } });
+          },
+        },
+      );
+      expect(seen).toEqual(["initialize", "notifications/initialized", "tools/list"]);
+      expect(out.map((entry) => entry.id)).toEqual([1, 2]);
+      expect(out[1]?.result?.tools).toHaveLength(5);
+    }
+
+    // A throwing custom notification handler over stdio still emits no reply and does not fail siblings.
+    const throwOut: unknown[] = [];
+    await serveSmsMcpStdio(
+      {
+        async handle(msg) {
+          const m = msg as { method?: string; id?: number };
+          if (m.method === "notifications/initialized") throw new Error("notif boom");
+          return { jsonrpc: "2.0", id: m.id, result: {} };
+        },
+      },
+      {
+        input: (async function* () {
+          yield `${JSON.stringify(initialized)}\n${JSON.stringify({ jsonrpc: "2.0", id: 7, method: "ping" })}\n`;
+        })(),
+        write: (line) => {
+          throwOut.push(JSON.parse(line));
+        },
+      },
+    );
+    expect(throwOut).toEqual([{ jsonrpc: "2.0", id: 7, result: {} }]);
+  });
 });

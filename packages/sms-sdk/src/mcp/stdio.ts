@@ -37,10 +37,18 @@ type Tracked = {
   readonly key: string;
 };
 
-type Work = {
-  readonly item: Tracked;
-  readonly settle: (response: Record<string, unknown> | undefined) => Promise<void>;
-};
+type Work =
+  | {
+      readonly kind: "request";
+      readonly item: Tracked;
+      readonly settle: (response: Record<string, unknown> | undefined) => Promise<void>;
+    }
+  | {
+      readonly kind: "notification";
+      readonly message: unknown;
+      readonly controller: AbortController;
+      readonly onDone?: () => Promise<void>;
+    };
 
 function isRequestId(value: unknown): value is JsonRpcId {
   return typeof value === "string" || (typeof value === "number" && Number.isSafeInteger(value));
@@ -100,6 +108,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
   const fatalDecoder = new TextDecoder("utf-8", { fatal: true });
   const activeIds = new Set<string>();
   const controllers = new Map<string, AbortController>();
+  const notificationControllers = new Set<AbortController>();
   const queue: Work[] = [];
   const pending = new Set<Promise<void>>();
   let lineChunks: Uint8Array[] = [];
@@ -167,13 +176,22 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     }
     transportState.writeError = { value: error };
     for (const work of queue.splice(0, queue.length)) {
-      work.item.controller.abort(error);
-      controllers.delete(work.item.key);
+      if (work.kind === "request") {
+        work.item.controller.abort(error);
+        controllers.delete(work.item.key);
+      } else {
+        work.controller.abort(error);
+        notificationControllers.delete(work.controller);
+      }
     }
     for (const controller of controllers.values()) {
       controller.abort(error);
     }
+    for (const controller of notificationControllers) {
+      controller.abort(error);
+    }
     controllers.clear();
+    notificationControllers.clear();
     activeIds.clear();
     notifyCapacity();
     const wake = onFatalWake;
@@ -327,8 +345,23 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       let task!: Promise<void>;
       task = (async () => {
         try {
-          const response = await answer(work.item);
-          await work.settle(response);
+          if (work.kind === "request") {
+            const response = await answer(work.item);
+            await work.settle(response);
+          } else {
+            try {
+              if (!work.controller.signal.aborted && transportState.writeError === undefined) {
+                await server.handle(work.message, { signal: work.controller.signal });
+              }
+            } catch {
+              // Notifications never emit JSON-RPC replies even when a custom handler throws.
+            } finally {
+              notificationControllers.delete(work.controller);
+            }
+            if (work.onDone !== undefined) {
+              await work.onDone();
+            }
+          }
         } catch {
           // Handler rejections become -32603 replies and writer failures route to failTransport.
         } finally {
@@ -351,6 +384,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
 
   function classifyBatchItem(raw: unknown):
     | { readonly kind: "none" }
+    | { readonly kind: "notification"; readonly raw: unknown }
     | { readonly kind: "invalid"; readonly id: JsonRpcId | null; readonly code: number; readonly message: string }
     | { readonly kind: "request"; readonly id: JsonRpcId; readonly raw: unknown } {
     if (Array.isArray(raw)) {
@@ -366,8 +400,9 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       case "notification":
         if (envelope.method === "notifications/cancelled") {
           cancelNotification(envelope.params);
+          return { kind: "none" };
         }
-        return { kind: "none" };
+        return { kind: "notification", raw };
       case "response":
         return { kind: "none" };
       case "invalid":
@@ -400,12 +435,20 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       const classified = message.map(classifyBatchItem);
       const responses: (Record<string, unknown> | undefined)[] = new Array(classified.length);
       const slotFallbackIds: (JsonRpcId | null)[] = new Array<JsonRpcId | null>(classified.length).fill(null);
-      const executable: Array<{ readonly index: number; readonly id: JsonRpcId; readonly key: string; readonly raw: unknown }> = [];
+      type BatchWorkEntry =
+        | { readonly kind: "request"; readonly index: number; readonly id: JsonRpcId; readonly key: string; readonly raw: unknown }
+        | { readonly kind: "notification"; readonly raw: unknown };
+      const executable: BatchWorkEntry[] = [];
       const batchOwnedKeys: string[] = [];
 
       for (const [index, entry] of classified.entries()) {
         if (entry.kind === "none") {
           responses[index] = undefined;
+          continue;
+        }
+        if (entry.kind === "notification") {
+          responses[index] = undefined;
+          executable.push({ kind: "notification", raw: entry.raw });
           continue;
         }
         if (entry.kind === "invalid") {
@@ -431,7 +474,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
           activeIds.add(key);
           batchOwnedKeys.push(key);
           slotFallbackIds[index] = entry.id;
-          executable.push({ index, id: entry.id, key, raw: entry.raw });
+          executable.push({ kind: "request", index, id: entry.id, key, raw: entry.raw });
         }
       }
 
@@ -447,7 +490,9 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
 
       if (!admits(executable.length)) {
         for (const item of executable) {
-          responses[item.index] = jsonRpcError(item.id, SERVER_BUSY_CODE, "Server busy");
+          if (item.kind === "request") {
+            responses[item.index] = jsonRpcError(item.id, SERVER_BUSY_CODE, "Server busy");
+          }
         }
         const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
         if (answered.length > 0) {
@@ -458,36 +503,48 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         return;
       }
 
-      const trackedItems = executable.map((item) => ({
-        index: item.index,
-        item: trackReserved(item.raw, item.id, item.key),
-      }));
+      let remaining = executable.length;
+      const finishBatchSlot = async (): Promise<void> => {
+        remaining -= 1;
+        if (remaining > 0) return;
+        const answeredEntries: Array<{
+          readonly response: Record<string, unknown>;
+          readonly fallbackId: JsonRpcId | null;
+        }> = [];
+        for (let i = 0; i < responses.length; i += 1) {
+          const itemResponse = responses[i];
+          if (itemResponse !== undefined) {
+            answeredEntries.push({ response: itemResponse, fallbackId: slotFallbackIds[i] ?? null });
+          }
+        }
+        if (answeredEntries.length > 0) {
+          await enqueueWrite(() => serializeBatchFrame(answeredEntries), batchOwnedKeys);
+        } else {
+          releaseIds(batchOwnedKeys);
+        }
+      };
 
-      let remaining = trackedItems.length;
-      for (const entry of trackedItems) {
-        queue.push({
-          item: entry.item,
-          settle: async (response) => {
-            responses[entry.index] = response;
-            remaining -= 1;
-            if (remaining > 0) return;
-            const answeredEntries: Array<{
-              readonly response: Record<string, unknown>;
-              readonly fallbackId: JsonRpcId | null;
-            }> = [];
-            for (let i = 0; i < responses.length; i += 1) {
-              const itemResponse = responses[i];
-              if (itemResponse !== undefined) {
-                answeredEntries.push({ response: itemResponse, fallbackId: slotFallbackIds[i] ?? null });
-              }
-            }
-            if (answeredEntries.length > 0) {
-              await enqueueWrite(() => serializeBatchFrame(answeredEntries), batchOwnedKeys);
-            } else {
-              releaseIds(batchOwnedKeys);
-            }
-          },
-        });
+      for (const entry of executable) {
+        if (entry.kind === "notification") {
+          const controller = new AbortController();
+          notificationControllers.add(controller);
+          queue.push({
+            kind: "notification",
+            message: entry.raw,
+            controller,
+            onDone: finishBatchSlot,
+          });
+        } else {
+          const tracked = trackReserved(entry.raw, entry.id, entry.key);
+          queue.push({
+            kind: "request",
+            item: tracked,
+            settle: async (response) => {
+              responses[entry.index] = response;
+              await finishBatchSlot();
+            },
+          });
+        }
       }
       pump();
       return;
@@ -495,11 +552,20 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
 
     const envelope = classifyJsonRpcEnvelope(message);
     switch (envelope.kind) {
-      case "notification":
+      case "notification": {
         if (envelope.method === "notifications/cancelled") {
           cancelNotification(envelope.params);
+          return;
         }
+        if (!admits(1)) {
+          return;
+        }
+        const controller = new AbortController();
+        notificationControllers.add(controller);
+        queue.push({ kind: "notification", message, controller });
+        pump();
         return;
+      }
       case "response":
         return;
       case "invalid": {
@@ -529,6 +595,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         }
         const tracked = trackReserved(message, envelope.id, key);
         queue.push({
+          kind: "request",
           item: tracked,
           settle: async (response) => {
             if (response !== undefined) {
