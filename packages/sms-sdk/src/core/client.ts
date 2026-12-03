@@ -1126,12 +1126,12 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     rawInputs: readonly SmsSendInput[],
     rawOptions: SmsSendManyOptions = {},
   ): Promise<readonly SmsSendManyItemResult[]> => {
-    let inputs: SmsSendInput[];
+    let length: number;
     try {
       if (!Array.isArray(rawInputs)) {
         throw new ConfigurationError("sendMany inputs must be an array.");
       }
-      inputs = [...rawInputs];
+      length = rawInputs.length;
     } catch (error) {
       if (error instanceof ConfigurationError) {
         throw error;
@@ -1168,13 +1168,41 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     }
     const signal = requireOptionalSignal(rawSignal, "sendMany");
 
-    if (inputs.length === 0) {
+    if (length === 0) {
       return [];
     }
 
-    const results = new Array<SmsSendManyItemResult>(inputs.length);
+    // Snapshot every slot upfront by numeric index (bypassing custom iterators)
+    // so caller mutations while earlier items send cannot alter queued recipients
+    // or bodies, and an unreadable slot fails only itself.
+    type BatchEntry =
+      | { readonly kind: "ok"; readonly index: number; readonly input: SmsSendInput }
+      | { readonly kind: "error"; readonly index: number; readonly error: SmsError };
+
+    const entries: BatchEntry[] = new Array<BatchEntry>(length);
+    for (let index = 0; index < length; index += 1) {
+      try {
+        const rawItem: unknown = rawInputs[index];
+        if (!isRecord(rawItem)) {
+          entries[index] = { kind: "error", index, error: issueToError(MESSAGE_NOT_OBJECT_ISSUE) };
+        } else {
+          entries[index] = {
+            kind: "ok",
+            index,
+            input: snapshotSendInput(rawItem as SmsSendInput, names),
+          };
+        }
+      } catch (error) {
+        entries[index] = {
+          kind: "error",
+          index,
+          error: error instanceof InvalidMessageError ? error : issueToError(MESSAGE_NOT_OBJECT_ISSUE),
+        };
+      }
+    }
+
+    const results = new Array<SmsSendManyItemResult>(length);
     const sendOptions: SmsSendOptions | undefined = signal === undefined ? undefined : { signal };
-    const entries = inputs.map((item, index) => ({ index, item }));
     let nextIndex = 0;
 
     const worker = async (): Promise<void> => {
@@ -1185,17 +1213,22 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
         }
         nextIndex += 1;
 
-        if (signal?.aborted) {
+        if (signal !== undefined && isSignalAborted(signal)) {
           results[entry.index] = {
             ok: false,
             index: entry.index,
-            error: new SendAbortedError([], signal.reason),
+            error: new SendAbortedError([], readSignalReason(signal)),
           };
           continue;
         }
 
+        if (entry.kind === "error") {
+          results[entry.index] = { ok: false, index: entry.index, error: entry.error };
+          continue;
+        }
+
         try {
-          const result = await send(entry.item, sendOptions);
+          const result = await send(entry.input, sendOptions);
           results[entry.index] = { ok: true, index: entry.index, result };
         } catch (error) {
           results[entry.index] = { ok: false, index: entry.index, error };
@@ -1203,7 +1236,7 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
       }
     };
 
-    const workerCount = Math.min(concurrency, inputs.length);
+    const workerCount = Math.min(concurrency, length);
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
     return results;
   };
@@ -1472,6 +1505,19 @@ function requirePositiveSeconds(value: number, name: "ttlSec" | "staleReservatio
 }
 
 const abortSignalAbortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")?.get;
+const abortSignalReasonGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "reason")?.get;
+
+function isSignalAborted(signal: AbortSignal): boolean {
+  return abortSignalAbortedGetter !== undefined
+    ? Boolean(abortSignalAbortedGetter.call(signal))
+    : signal.aborted;
+}
+
+function readSignalReason(signal: AbortSignal): unknown {
+  return abortSignalReasonGetter !== undefined
+    ? abortSignalReasonGetter.call(signal)
+    : signal.reason;
+}
 
 function requireOptionalSignal(
   value: AbortSignal | undefined,
@@ -1480,9 +1526,18 @@ function requireOptionalSignal(
   if (value === undefined) {
     return undefined;
   }
+  if (
+    Object.hasOwn(value, "aborted") ||
+    Object.hasOwn(value, "reason") ||
+    Object.hasOwn(value, "addEventListener") ||
+    Object.hasOwn(value, "removeEventListener")
+  ) {
+    throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
+  }
   if (abortSignalAbortedGetter !== undefined) {
     try {
       abortSignalAbortedGetter.call(value);
+      abortSignalReasonGetter?.call(value);
       return value;
     } catch {
       throw new ConfigurationError(`${method} signal must be an AbortSignal.`);

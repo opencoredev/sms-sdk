@@ -255,6 +255,56 @@ describe("sms.sendMany", () => {
     await expect(
       sms.sendMany(valid, { signal: { aborted: false } as unknown as AbortSignal }),
     ).rejects.toThrow(ConfigurationError);
+
+    const poisonedSignal = new AbortController().signal;
+    Object.defineProperty(poisonedSignal, "aborted", {
+      get() {
+        throw new Error("unreadable signal");
+      },
+    });
+    await expect(sms.sendMany(valid, { signal: poisonedSignal })).rejects.toThrow(ConfigurationError);
     expect(adapter.sent).toHaveLength(0);
+  });
+
+  test("snapshots queued messages upfront so mutations during earlier sends cannot alter queued recipients", async () => {
+    const adapter = memory();
+    const second = { to: "+14155550124" as const, body: "original" };
+    const sms = createSmsClient({
+      adapters: [adapter],
+      beforeSend: ({ message }) => {
+        if (message.body === "first") {
+          (second as { to: string }).to = "+14155550199";
+        }
+        return { kind: "allow" };
+      },
+    });
+    const results = await sms.sendMany([{ to: "+14155550123", body: "first" }, second]);
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(adapter.sent.map((entry) => entry.message.to)).toEqual(["+14155550123", "+14155550124"]);
+  });
+
+  test("reads batch slots by numeric index, ignoring custom iterators and isolating unreadable slots", async () => {
+    const adapter = memory();
+    const sms = createSmsClient({ adapters: [adapter] });
+    const first: SmsSendInput = { to: "+14155550101", body: "first" };
+    const second: SmsSendInput = { to: "+14155550102", body: "second" };
+    const customIter: SmsSendInput[] = [first, second];
+    Object.defineProperty(customIter, Symbol.iterator, {
+      value: function* () {
+        yield second;
+        yield first;
+      },
+    });
+    await sms.sendMany(customIter);
+    expect(adapter.sent.map((entry) => entry.message.to)).toEqual(["+14155550101", "+14155550102"]);
+
+    const withThrowingSlot: SmsSendInput[] = [first, first, second];
+    Object.defineProperty(withThrowingSlot, 1, {
+      get() {
+        throw new Error("slot getter failed");
+      },
+    });
+    const settled = await sms.sendMany(withThrowingSlot);
+    expect(settled.map((entry) => entry.ok)).toEqual([true, false, true]);
   });
 });
