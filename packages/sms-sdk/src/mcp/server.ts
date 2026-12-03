@@ -787,20 +787,65 @@ export function createSmsMcpServer(
       }
 
       const batch = message as readonly unknown[];
+      const seenIds = new Set<string>();
       const tasks: Promise<Record<string, unknown> | undefined>[] = new Array(length);
       for (let index = 0; index < length; index += 1) {
-        tasks[index] = (async () => {
-          let item: unknown;
-          try {
-            item = batch[index];
-            if (Array.isArray(item)) {
-              return jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request");
+        let envelope: JsonRpcEnvelope;
+        try {
+          const item = batch[index];
+          envelope = Array.isArray(item)
+            ? { kind: "invalid", id: null, code: JSON_RPC_ERROR_CODES.invalidRequest, message: "Invalid Request" }
+            : classifyJsonRpcEnvelope(item);
+        } catch {
+          envelope = { kind: "invalid", id: null, code: JSON_RPC_ERROR_CODES.invalidRequest, message: "Invalid Request" };
+        }
+
+        switch (envelope.kind) {
+          case "notification":
+          case "response":
+            tasks[index] = Promise.resolve(undefined);
+            break;
+          case "invalid": {
+            if (envelope.id !== null) {
+              const key = JSON.stringify(envelope.id);
+              if (seenIds.has(key)) {
+                tasks[index] = Promise.resolve(jsonRpcError(null, envelope.code, envelope.message));
+              } else {
+                seenIds.add(key);
+                tasks[index] = Promise.resolve(jsonRpcError(envelope.id, envelope.code, envelope.message));
+              }
+            } else {
+              tasks[index] = Promise.resolve(jsonRpcError(null, envelope.code, envelope.message));
             }
-          } catch {
-            return jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request");
+            break;
           }
-          return handleSingle(item, context);
-        })();
+          case "request": {
+            const key = JSON.stringify(envelope.id);
+            if (seenIds.has(key)) {
+              tasks[index] = Promise.resolve(
+                jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id"),
+              );
+            } else {
+              seenIds.add(key);
+              const { id, method, params } = envelope;
+              tasks[index] = (async () => {
+                try {
+                  const reply = await handleRequest(method, params, context);
+                  return "result" in reply
+                    ? { jsonrpc: "2.0", id, result: reply.result }
+                    : jsonRpcError(id, reply.code, reply.message);
+                } catch {
+                  return jsonRpcError(id, JSON_RPC_ERROR_CODES.internalError, "Internal error");
+                }
+              })();
+            }
+            break;
+          }
+          default: {
+            const _exhaustive: never = envelope;
+            tasks[index] = Promise.resolve(_exhaustive);
+          }
+        }
       }
 
       const responses = await Promise.all(tasks);

@@ -137,11 +137,12 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     for (const work of queue.splice(0, queue.length)) {
       work.item.controller.abort(error);
       controllers.delete(work.item.key);
-      activeIds.delete(work.item.key);
     }
     for (const controller of controllers.values()) {
       controller.abort(error);
     }
+    controllers.clear();
+    activeIds.clear();
     notifyOutputCapacity();
     resolveFatal();
   };
@@ -174,6 +175,17 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     return next;
   };
 
+  const releaseIds = (keys: readonly string[]): void => {
+    for (const key of keys) {
+      activeIds.delete(key);
+    }
+  };
+
+  const sendOwned = (message: unknown, ownedKeys: readonly string[]): Promise<void> =>
+    send(message).finally(() => {
+      releaseIds(ownedKeys);
+    });
+
   function cancelNotification(params: Record<string, unknown>): void {
     const requestId = Object.hasOwn(params, "requestId") ? params["requestId"] : undefined;
     if (isRequestId(requestId)) {
@@ -181,13 +193,8 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     }
   }
 
-  function track(message: unknown, id: JsonRpcId): Tracked | undefined {
-    const key = JSON.stringify(id);
-    if (activeIds.has(key)) {
-      return undefined;
-    }
+  function trackReserved(message: unknown, id: JsonRpcId, key: string): Tracked {
     const controller = new AbortController();
-    activeIds.add(key);
     controllers.set(key, controller);
     return { message, id, controller, key };
   }
@@ -240,12 +247,15 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
   }
 
   function classifyBatchItem(raw: unknown):
-    | { readonly kind: "immediate"; readonly response: Record<string, unknown> | undefined }
+    | { readonly kind: "none" }
+    | { readonly kind: "invalid"; readonly id: JsonRpcId | null; readonly code: number; readonly message: string }
     | { readonly kind: "request"; readonly id: JsonRpcId; readonly raw: unknown } {
     if (Array.isArray(raw)) {
       return {
-        kind: "immediate",
-        response: jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request"),
+        kind: "invalid",
+        id: null,
+        code: JSON_RPC_ERROR_CODES.invalidRequest,
+        message: "Invalid Request",
       };
     }
     const envelope: JsonRpcEnvelope = classifyJsonRpcEnvelope(raw);
@@ -254,11 +264,11 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         if (envelope.method === "notifications/cancelled") {
           cancelNotification(envelope.params);
         }
-        return { kind: "immediate", response: undefined };
+        return { kind: "none" };
       case "response":
-        return { kind: "immediate", response: undefined };
+        return { kind: "none" };
       case "invalid":
-        return { kind: "immediate", response: jsonRpcError(envelope.id, envelope.code, envelope.message) };
+        return { kind: "invalid", id: envelope.id, code: envelope.code, message: envelope.message };
       case "request":
         return { kind: "request", id: envelope.id, raw };
       default: {
@@ -290,20 +300,45 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       }
       const classified = message.map(classifyBatchItem);
       const responses: (Record<string, unknown> | undefined)[] = new Array(classified.length);
-      const executable: Array<{ readonly index: number; readonly id: JsonRpcId; readonly raw: unknown }> = [];
+      const executable: Array<{ readonly index: number; readonly id: JsonRpcId; readonly key: string; readonly raw: unknown }> = [];
+      const batchOwnedKeys: string[] = [];
 
       for (const [index, entry] of classified.entries()) {
-        if (entry.kind === "immediate") {
-          responses[index] = entry.response;
+        if (entry.kind === "none") {
+          responses[index] = undefined;
+          continue;
+        }
+        if (entry.kind === "invalid") {
+          if (entry.id !== null) {
+            const key = JSON.stringify(entry.id);
+            if (activeIds.has(key)) {
+              responses[index] = jsonRpcError(null, entry.code, entry.message);
+            } else {
+              activeIds.add(key);
+              batchOwnedKeys.push(key);
+              responses[index] = jsonRpcError(entry.id, entry.code, entry.message);
+            }
+          } else {
+            responses[index] = jsonRpcError(null, entry.code, entry.message);
+          }
+          continue;
+        }
+        const key = JSON.stringify(entry.id);
+        if (activeIds.has(key)) {
+          responses[index] = jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id");
         } else {
-          executable.push({ index, id: entry.id, raw: entry.raw });
+          activeIds.add(key);
+          batchOwnedKeys.push(key);
+          executable.push({ index, id: entry.id, key, raw: entry.raw });
         }
       }
 
       if (executable.length === 0) {
         const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
         if (answered.length > 0) {
-          void send(answered);
+          void sendOwned(answered, batchOwnedKeys);
+        } else {
+          releaseIds(batchOwnedKeys);
         }
         return;
       }
@@ -314,28 +349,17 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         }
         const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
         if (answered.length > 0) {
-          void send(answered);
-        }
-        return;
-      }
-
-      const trackedItems: Array<{ readonly index: number; readonly item: Tracked }> = [];
-      for (const item of executable) {
-        const tracked = track(item.raw, item.id);
-        if (tracked === undefined) {
-          responses[item.index] = jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id");
+          void sendOwned(answered, batchOwnedKeys);
         } else {
-          trackedItems.push({ index: item.index, item: tracked });
-        }
-      }
-
-      if (trackedItems.length === 0) {
-        const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
-        if (answered.length > 0) {
-          void send(answered);
+          releaseIds(batchOwnedKeys);
         }
         return;
       }
+
+      const trackedItems = executable.map((item) => ({
+        index: item.index,
+        item: trackReserved(item.raw, item.id, item.key),
+      }));
 
       let remaining = trackedItems.length;
       for (const entry of trackedItems) {
@@ -345,15 +369,11 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
             responses[entry.index] = response;
             remaining -= 1;
             if (remaining > 0) return;
-            try {
-              const answered = responses.filter((r): r is Record<string, unknown> => r !== undefined);
-              if (answered.length > 0) {
-                await send(answered);
-              }
-            } finally {
-              for (const batchEntry of trackedItems) {
-                activeIds.delete(batchEntry.item.key);
-              }
+            const answered = responses.filter((r): r is Record<string, unknown> => r !== undefined);
+            if (answered.length > 0) {
+              await sendOwned(answered, batchOwnedKeys);
+            } else {
+              releaseIds(batchOwnedKeys);
             }
           },
         });
@@ -371,27 +391,38 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         return;
       case "response":
         return;
-      case "invalid":
-        void send(jsonRpcError(envelope.id, envelope.code, envelope.message));
-        return;
-      case "request": {
-        if (!admits(1)) {
-          void send(jsonRpcError(envelope.id, SERVER_BUSY_CODE, "Server busy"));
-          return;
+      case "invalid": {
+        if (envelope.id !== null) {
+          const key = JSON.stringify(envelope.id);
+          if (activeIds.has(key)) {
+            void send(jsonRpcError(null, envelope.code, envelope.message));
+          } else {
+            activeIds.add(key);
+            void sendOwned(jsonRpcError(envelope.id, envelope.code, envelope.message), [key]);
+          }
+        } else {
+          void send(jsonRpcError(null, envelope.code, envelope.message));
         }
-        const tracked = track(message, envelope.id);
-        if (tracked === undefined) {
+        return;
+      }
+      case "request": {
+        const key = JSON.stringify(envelope.id);
+        if (activeIds.has(key)) {
           void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id"));
           return;
         }
+        activeIds.add(key);
+        if (!admits(1)) {
+          void sendOwned(jsonRpcError(envelope.id, SERVER_BUSY_CODE, "Server busy"), [key]);
+          return;
+        }
+        const tracked = trackReserved(message, envelope.id, key);
         queue.push({
           item: tracked,
           settle: async (response) => {
-            try {
-              if (response !== undefined) {
-                await send(response);
-              }
-            } finally {
+            if (response !== undefined) {
+              await sendOwned(response, [tracked.key]);
+            } else {
               activeIds.delete(tracked.key);
             }
           },

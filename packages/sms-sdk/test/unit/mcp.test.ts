@@ -745,4 +745,79 @@ describe("MCP round-2 hardening regressions", () => {
     expect(errFrames.find((f) => f["id"] === 1)).toMatchObject({ error: { code: JSON_RPC_ERROR_CODES.internalError } });
     expect(errFrames.find((f) => f["id"] === 2)).toEqual({ jsonrpc: "2.0", id: 2, result: {} });
   });
+
+  test("keeps response IDs unambiguous under stdio overload and in legacy HTTP batches", async () => {
+    const adapter = memory();
+    const sms = createSmsClient({ adapters: [adapter] });
+    const server = createSmsMcpServer(sms);
+
+    // Legacy HTTP batch with duplicate request IDs executes once and emits unique non-null IDs.
+    const handler = createSmsMcpHttpHandler(server, { authorize: () => true });
+    const batchRes = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "mcp-protocol-version": "2025-03-26",
+        },
+        body: JSON.stringify([
+          { jsonrpc: "2.0", id: 7, method: "ping" },
+          { jsonrpc: "2.0", id: 7, method: "ping" },
+          { jsonrpc: "2.0", id: 7, method: "" },
+        ]),
+      }),
+    );
+    expect(batchRes.status).toBe(200);
+    const batchPayload = (await batchRes.json()) as Array<{
+      jsonrpc?: string;
+      id: unknown;
+      result?: unknown;
+      error?: { message: string };
+    }>;
+    expect(batchPayload).toHaveLength(3);
+    expect(batchPayload.filter((entry) => entry.id === 7)).toHaveLength(1);
+    expect(batchPayload[0]).toEqual({ jsonrpc: "2.0", id: 7, result: {} });
+    expect(batchPayload[1]).toMatchObject({ id: null, error: { message: "Duplicate request id" } });
+    expect(batchPayload[2]).toMatchObject({ id: null, error: { message: "Invalid Request" } });
+
+    // Under stdio saturation (maxInFlight: 1, maxQueued: 0), duplicate ID gets id: null (not Server busy on id: 1).
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let startedFirst!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      startedFirst = resolve;
+    });
+    const stdioFrames: Record<string, unknown>[] = [];
+    const run = serveSmsMcpStdio(
+      {
+        async handle(msg) {
+          startedFirst();
+          await firstGate;
+          return { jsonrpc: "2.0", id: (msg as { id: number }).id, result: { ok: true } };
+        },
+      },
+      {
+        input: (async function* () {
+          yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n';
+          await firstStarted;
+          yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n';
+          yield '{"jsonrpc":"2.0","id":1,"method":""}\n';
+          await new Promise((resolve) => setImmediate(resolve));
+          releaseFirst();
+        })(),
+        write: (line) => {
+          stdioFrames.push(JSON.parse(line) as Record<string, unknown>);
+        },
+        maxInFlight: 1,
+        maxQueued: 0,
+      },
+    );
+    await run;
+    expect(stdioFrames.filter((frame) => frame["id"] === 1)).toEqual([
+      { jsonrpc: "2.0", id: 1, result: { ok: true } },
+    ]);
+    expect(stdioFrames.filter((frame) => frame["id"] === null)).toHaveLength(2);
+  });
 });
