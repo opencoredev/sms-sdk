@@ -303,4 +303,128 @@ describe("createSmsMcpServer", () => {
     expect(adapter.sent).toHaveLength(0);
   });
 
+  test("bounds direct server.handle(batch) concurrency, defaults to 16, stops on abort, and honors same-batch cancellations", async () => {
+    const adapter = memory();
+    const sms = createSmsClient({ adapters: [adapter] });
+    for (const bad of [0, -1, 1.5, 101, null as unknown as number]) {
+      expect(() => createSmsMcpServer(sms, { maxBatchConcurrency: bad })).toThrow(ConfigurationError);
+    }
+
+    // Explicit maxBatchConcurrency: 3 bounds concurrent tool calls and preserves reply order.
+    let active = 0;
+    let maxActive = 0;
+    const boundedClient = {
+      send: sms.send,
+      validate: sms.validate,
+      capabilities: sms.capabilities,
+      async getMessage(providerId: string) {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        try {
+          const index = Number(providerId.slice(4));
+          await new Promise((resolve) => setTimeout(resolve, (12 - index) % 4));
+          return {
+            provider: "memory",
+            providerId,
+            delivery: "delivered" as const,
+            providerStatus: "delivered",
+            raw: { providerId },
+          };
+        } finally {
+          active -= 1;
+        }
+      },
+    };
+    const boundedServer = createSmsMcpServer(boundedClient, { maxBatchConcurrency: 3 });
+    const smallBatch = Array.from({ length: 12 }, (_, i) => ({
+      jsonrpc: "2.0",
+      id: i + 1,
+      method: "tools/call",
+      params: { name: "sms_get_message", arguments: { providerId: `msg-${i + 1}` } },
+    }));
+    const smallReplies = (await boundedServer.handle(smallBatch)) as Array<{
+      id: number;
+      result: { structuredContent: { status: { providerId: string } } };
+    }>;
+    expect(smallReplies.map((r) => r.id)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
+    expect(smallReplies.map((r) => r.result.structuredContent.status.providerId)).toEqual(
+      Array.from({ length: 12 }, (_, i) => `msg-${i + 1}`),
+    );
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThanOrEqual(3);
+
+    // Default maxBatchConcurrency caps concurrent tool calls at 16.
+    active = 0;
+    maxActive = 0;
+    const defaultServer = createSmsMcpServer(boundedClient);
+    const largeBatch = Array.from({ length: 24 }, (_, i) => ({
+      jsonrpc: "2.0",
+      id: i + 1,
+      method: "tools/call",
+      params: { name: "sms_get_message", arguments: { providerId: `msg-${i + 1}` } },
+    }));
+    const largeReplies = (await defaultServer.handle(largeBatch)) as Array<{ id: number }>;
+    expect(largeReplies.map((r) => r.id)).toEqual(Array.from({ length: 24 }, (_, i) => i + 1));
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThanOrEqual(16);
+
+    // Aborting context.signal prevents queued batch items from starting.
+    const ac = new AbortController();
+    const started: string[] = [];
+    const abortServer = createSmsMcpServer(
+      {
+        send: sms.send,
+        validate: sms.validate,
+        capabilities: sms.capabilities,
+        async getMessage(providerId: string) {
+          started.push(providerId);
+          if (providerId === "m1") {
+            ac.abort();
+          }
+          return undefined;
+        },
+      },
+      { maxBatchConcurrency: 1 },
+    );
+    const abortReplies = (await abortServer.handle(
+      [
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "sms_get_message", arguments: { providerId: "m1" } } },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "sms_get_message", arguments: { providerId: "m2" } } },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "sms_get_message", arguments: { providerId: "m3" } } },
+      ],
+      { signal: ac.signal },
+    )) as Array<{ id: number }>;
+    expect(started).toEqual(["m1"]);
+    expect(abortReplies.map((r) => r.id)).toEqual([1]);
+
+    // Same-batch notifications/cancelled suppresses exact-type matching sms_send and returns undefined when nothing remains.
+    const liveAdapter = memory({ from: "+15005550006" });
+    const liveServer = createSmsMcpServer(createSmsClient({ adapters: [liveAdapter] }), { allowLiveSend: true });
+    const mixedBatch = (await liveServer.handle([
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "sms_send", arguments: { to: "+14155550123", body: "cancelled", confirmSend: true } },
+      },
+      { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } },
+      { jsonrpc: "2.0", id: "1", method: "ping" },
+      { jsonrpc: "2.0", id: 2, method: "ping" },
+    ])) as Array<{ id: string | number }>;
+    expect(liveAdapter.sent).toHaveLength(0);
+    expect(mixedBatch.map((r) => r.id)).toEqual(["1", 2]);
+
+    const allCancelled = await liveServer.handle([
+      {
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: { name: "sms_send", arguments: { to: "+14155550123", body: "cancelled", confirmSend: true } },
+      },
+      { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 9 } },
+    ]);
+    expect(allCancelled).toBeUndefined();
+    expect(liveAdapter.sent).toHaveLength(0);
+  });
+
 });

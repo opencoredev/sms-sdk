@@ -187,6 +187,80 @@ describe("sms-sdk webhooks verify", () => {
     expect(bad.err).toContain("webhook_signature");
   });
 
+  test("preserves exact --url characters (such as literal apostrophes) during Twilio verification without --public-url", async () => {
+    const url = "https://example.com/webhooks/sms?tag=O'Reilly";
+    const req = await signedTwilioRequest({
+      authToken: "tw-secret",
+      url,
+      params: { MessageSid: TWILIO_MESSAGE_SID, MessageStatus: "delivered" },
+    });
+    const body = await req.text();
+    const sig = req.headers.get("x-twilio-signature") ?? "";
+
+    const ok = await cli([
+      "webhooks",
+      "verify",
+      "--provider",
+      "twilio",
+      "--url",
+      url,
+      "--header",
+      `x-twilio-signature:${sig}`,
+      "--header",
+      "content-type:application/x-www-form-urlencoded",
+      "--body",
+      body,
+      "--auth-token",
+      "tw-secret",
+      "--json",
+    ]);
+    expect(ok.code).toBe(0);
+    expect(JSON.parse(ok.out)).toMatchObject({
+      ok: true,
+      count: 1,
+      events: [{ type: "message.delivered", providerId: TWILIO_MESSAGE_SID }],
+    });
+
+    // --trust-proxy still takes precedence over --url when --public-url is omitted.
+    const proxiedUrl = "https://proxy.example.com/webhooks/sms?tag=1";
+    const proxiedReq = await signedTwilioRequest({
+      authToken: "tw-secret",
+      url: proxiedUrl,
+      params: { MessageSid: TWILIO_MESSAGE_SID, MessageStatus: "delivered" },
+    });
+    const proxiedBody = await proxiedReq.text();
+    const proxiedSig = proxiedReq.headers.get("x-twilio-signature") ?? "";
+
+    const proxied = await cli([
+      "webhooks",
+      "verify",
+      "--provider",
+      "twilio",
+      "--url",
+      "http://127.0.0.1:3000/webhooks/sms?tag=1",
+      "--trust-proxy",
+      "--header",
+      "x-forwarded-proto:https",
+      "--header",
+      "x-forwarded-host:proxy.example.com",
+      "--header",
+      `x-twilio-signature:${proxiedSig}`,
+      "--header",
+      "content-type:application/x-www-form-urlencoded",
+      "--body",
+      proxiedBody,
+      "--auth-token",
+      "tw-secret",
+      "--json",
+    ]);
+    expect(proxied.code).toBe(0);
+    expect(JSON.parse(proxied.out)).toMatchObject({
+      ok: true,
+      count: 1,
+      events: [{ type: "message.delivered", providerId: TWILIO_MESSAGE_SID }],
+    });
+  });
+
   test("verifies a Telnyx Ed25519 webhook read from stdin (--body -)", async () => {
     const keys = await generateTelnyxKeyPair();
     const req = await signedTelnyxRequest({

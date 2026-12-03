@@ -1,12 +1,15 @@
 import { ConfigurationError } from "../core/errors.js";
 import { InvalidUtf8Error, isRecord, readBoundedText, RequestAbortedError } from "../core/http.js";
 import {
+  cancelledRequestIdKey,
   classifyJsonRpcEnvelope,
   encodeJsonRpcReply,
   isSupportedMcpProtocolVersion,
   JSON_RPC_ERROR_CODES,
   jsonRpcError,
+  requireBatchConcurrency,
   requireIntegerOption,
+  type JsonRpcEnvelope,
   type JsonRpcId,
   type SmsMcpResponse,
   type SmsMcpServer,
@@ -33,9 +36,6 @@ export type SmsMcpHttpOptions = {
    */
   readonly maxBatchConcurrency?: number;
 };
-
-const DEFAULT_HTTP_BATCH_CONCURRENCY = 16;
-const MAX_HTTP_BATCH_CONCURRENCY = 100;
 
 type EncodableEntry = {
   readonly response: unknown;
@@ -325,15 +325,7 @@ export function createSmsMcpHttpHandler(
     min: 1,
     name: "maxBodyBytes",
   });
-  const maxBatchConcurrency = requireIntegerOption({
-    value: options.maxBatchConcurrency,
-    fallback: DEFAULT_HTTP_BATCH_CONCURRENCY,
-    min: 1,
-    name: "maxBatchConcurrency",
-  });
-  if (maxBatchConcurrency > MAX_HTTP_BATCH_CONCURRENCY) {
-    throw new ConfigurationError(`maxBatchConcurrency must be at most ${MAX_HTTP_BATCH_CONCURRENCY}.`);
-  }
+  const maxBatchConcurrency = requireBatchConcurrency(options.maxBatchConcurrency);
   const allowedOrigins = new Set(options.allowedOrigins ?? []);
 
   return async (request: Request): Promise<Response> => {
@@ -474,19 +466,22 @@ export function createSmsMcpHttpHandler(
       | { readonly kind: "notification"; readonly item: unknown }
       | { readonly kind: "request"; readonly item: unknown; readonly id: JsonRpcId };
 
-    const planSingle = (item: unknown, seenIds?: Set<string>): PlannedItem => {
-      if (Array.isArray(item)) {
-        return {
-          kind: "done",
-          entry: {
-            response: jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request"),
-            fallbackId: null,
-          },
-        };
-      }
-      const envelope = classifyJsonRpcEnvelope(item);
+    const classifyItem = (item: unknown): JsonRpcEnvelope =>
+      Array.isArray(item)
+        ? { kind: "invalid", id: null, code: JSON_RPC_ERROR_CODES.invalidRequest, message: "Invalid Request" }
+        : classifyJsonRpcEnvelope(item);
+
+    const planEnvelope = (
+      item: unknown,
+      envelope: JsonRpcEnvelope,
+      seenIds?: Set<string>,
+      cancelledKeys?: ReadonlySet<string>,
+    ): PlannedItem => {
       switch (envelope.kind) {
         case "notification":
+          if (cancelledKeys !== undefined && envelope.method === "notifications/cancelled") {
+            return { kind: "done", entry: undefined };
+          }
           return { kind: "notification", item };
         case "response":
         case "ignored":
@@ -522,6 +517,9 @@ export function createSmsMcpHttpHandler(
               };
             }
             seenIds.add(key);
+            if (cancelledKeys?.has(key) === true) {
+              return { kind: "done", entry: undefined };
+            }
           }
           return { kind: "request", item, id: envelope.id };
         }
@@ -576,11 +574,19 @@ export function createSmsMcpHttpHandler(
         };
         return format === "sse" ? sseEntriesResponse([entry]) : jsonEntriesResponse(200, [entry], false);
       }
+      const envelopes = message.map(classifyItem);
+      const inBatchCancelledKeys = new Set<string>();
+      for (const envelope of envelopes) {
+        const cancelKey = cancelledRequestIdKey(envelope);
+        if (cancelKey !== undefined) {
+          inBatchCancelledKeys.add(cancelKey);
+        }
+      }
       const seenIds = new Set<string>();
       const settled: (EncodableEntry | undefined)[] = Array.from({ length: message.length });
       const work: Array<{ readonly index: number; readonly planned: PlannedItem }> = [];
-      for (let index = 0; index < message.length; index += 1) {
-        const planned = planSingle(message[index], seenIds);
+      for (const [index, envelope] of envelopes.entries()) {
+        const planned = planEnvelope(message[index], envelope, seenIds, inBatchCancelledKeys);
         if (planned.kind === "done") {
           settled[index] = planned.entry;
         } else {
@@ -627,7 +633,7 @@ export function createSmsMcpHttpHandler(
     }
     let entry: EncodableEntry | undefined;
     try {
-      entry = await runWithAbort(() => executePlanned(planSingle(message)));
+      entry = await runWithAbort(() => executePlanned(planEnvelope(message, classifyItem(message))));
     } catch {
       if (request.signal.aborted) {
         return abortedResponse();

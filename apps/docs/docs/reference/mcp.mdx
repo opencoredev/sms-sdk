@@ -66,6 +66,7 @@ try {
 | `version` | Reported as `serverInfo.version` in `initialize` (default: package version). |
 | `instructions` | Guidance returned to MCP clients in `initialize` (default: built-in safety summary). |
 | `allowLiveSend` | Enables `client.send()` when `confirmSend: true` is passed on the tool call (default `false`). |
+| `maxBatchConcurrency` | Maximum JSON-RPC batch items handled concurrently by `server.handle(batch)` directly, from `1` to `100` (default `16`). |
 
 `createStdioLineWriter` wraps any Node or Bun writable stream with `"drain"` backpressure and stream `"error"` handling. `serveSmsMcpStdio` frames newline-delimited JSON-RPC messages, bounds message size (`maxMessageBytes`, default 1 MiB) and concurrency (`maxInFlight`, default 16; `maxQueued`, default 256), and honors `notifications/cancelled`.
 

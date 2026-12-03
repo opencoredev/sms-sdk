@@ -52,6 +52,12 @@ export type SmsMcpServerOptions = {
    * is passed. Default `false` (dry-run validation preview only).
    */
   readonly allowLiveSend?: boolean;
+  /**
+   * Maximum JSON-RPC batch items handled concurrently when `handle()` receives
+   * a batch array directly, from 1 to 100. Default `16`. Batch replies always
+   * preserve input order.
+   */
+  readonly maxBatchConcurrency?: number;
 };
 
 /** A zero-dependency Model Context Protocol server over an {@link SmsClient}. */
@@ -306,9 +312,42 @@ export function requireIntegerOption(input: {
   return value;
 }
 
+/** Default maximum concurrent JSON-RPC batch items. */
+export const DEFAULT_BATCH_CONCURRENCY = 16;
+
+/** Upper bound on concurrent JSON-RPC batch items. */
+export const MAX_BATCH_CONCURRENCY = 100;
+
+/** Validates a bounded batch concurrency option in the range 1..100. */
+export function requireBatchConcurrency(value: number | undefined): number {
+  const concurrency = requireIntegerOption({
+    value,
+    fallback: DEFAULT_BATCH_CONCURRENCY,
+    min: 1,
+    name: "maxBatchConcurrency",
+  });
+  if (concurrency > MAX_BATCH_CONCURRENCY) {
+    throw new ConfigurationError(`maxBatchConcurrency must be at most ${MAX_BATCH_CONCURRENCY}.`);
+  }
+  return concurrency;
+}
+
 /** True when `value` is a valid JSON-RPC 2.0 request ID (string or safe integer). */
 export function isRequestId(value: unknown): value is JsonRpcId {
   return typeof value === "string" || (typeof value === "number" && Number.isSafeInteger(value));
+}
+
+/** Extracts the canonical JSON-RPC ID key from a `notifications/cancelled` notification, if valid. */
+export function cancelledRequestIdKey(envelope: JsonRpcEnvelope): string | undefined {
+  if (envelope.kind !== "notification" || envelope.method !== "notifications/cancelled") {
+    return undefined;
+  }
+  try {
+    const requestId = Object.hasOwn(envelope.params, "requestId") ? envelope.params["requestId"] : undefined;
+    return isRequestId(requestId) ? JSON.stringify(requestId) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function ownProperty(record: Record<string, unknown>, key: string): unknown {
@@ -624,6 +663,7 @@ export function createSmsMcpServer(
   const serverVersion = options.version ?? SDK_VERSION;
   const instructions = options.instructions ?? DEFAULT_INSTRUCTIONS;
   const allowLiveSend = options.allowLiveSend ?? false;
+  const maxBatchConcurrency = requireBatchConcurrency(options.maxBatchConcurrency);
 
   async function callTool(
     name: ToolName,
@@ -853,8 +893,8 @@ export function createSmsMcpServer(
       }
 
       const batch = message as readonly unknown[];
-      const seenIds = new Set<string>();
-      const tasks: Promise<Record<string, unknown> | undefined>[] = Array.from({ length });
+      const envelopes: JsonRpcEnvelope[] = Array.from({ length });
+      const inBatchCancelledKeys = new Set<string>();
       for (let index = 0; index < length; index += 1) {
         let envelope: JsonRpcEnvelope;
         try {
@@ -865,58 +905,91 @@ export function createSmsMcpServer(
         } catch {
           envelope = { kind: "invalid", id: null, code: JSON_RPC_ERROR_CODES.invalidRequest, message: "Invalid Request" };
         }
+        envelopes[index] = envelope;
+        const cancelKey = cancelledRequestIdKey(envelope);
+        if (cancelKey !== undefined) {
+          inBatchCancelledKeys.add(cancelKey);
+        }
+      }
 
+      type BatchRequestWork = {
+        readonly index: number;
+        readonly id: JsonRpcId;
+        readonly method: string;
+        readonly params: Record<string, unknown>;
+      };
+      const seenIds = new Set<string>();
+      const settled: (Record<string, unknown> | undefined)[] = Array.from({ length });
+      const work: BatchRequestWork[] = [];
+      for (const [index, envelope] of envelopes.entries()) {
         switch (envelope.kind) {
           case "notification":
           case "response":
           case "ignored":
-            tasks[index] = Promise.resolve(undefined);
+            settled[index] = undefined;
             break;
           case "invalid": {
             if (envelope.id !== null) {
               const key = JSON.stringify(envelope.id);
               if (seenIds.has(key)) {
-                tasks[index] = Promise.resolve(jsonRpcError(null, envelope.code, envelope.message));
+                settled[index] = jsonRpcError(null, envelope.code, envelope.message);
               } else {
                 seenIds.add(key);
-                tasks[index] = Promise.resolve(jsonRpcError(envelope.id, envelope.code, envelope.message));
+                settled[index] = jsonRpcError(envelope.id, envelope.code, envelope.message);
               }
             } else {
-              tasks[index] = Promise.resolve(jsonRpcError(null, envelope.code, envelope.message));
+              settled[index] = jsonRpcError(null, envelope.code, envelope.message);
             }
             break;
           }
           case "request": {
             const key = JSON.stringify(envelope.id);
             if (seenIds.has(key)) {
-              tasks[index] = Promise.resolve(
-                jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id"),
-              );
+              settled[index] = jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id");
+            } else if (inBatchCancelledKeys.has(key)) {
+              seenIds.add(key);
+              settled[index] = undefined;
             } else {
               seenIds.add(key);
-              const { id, method, params } = envelope;
-              tasks[index] = (async () => {
-                try {
-                  const reply = await handleRequest(method, params, context);
-                  return "result" in reply
-                    ? { jsonrpc: "2.0", id, result: reply.result }
-                    : jsonRpcError(id, reply.code, reply.message);
-                } catch {
-                  return jsonRpcError(id, JSON_RPC_ERROR_CODES.internalError, "Internal error");
-                }
-              })();
+              work.push({ index, id: envelope.id, method: envelope.method, params: envelope.params });
             }
             break;
           }
           default: {
             const _exhaustive: never = envelope;
-            tasks[index] = Promise.resolve(_exhaustive);
+            settled[index] = _exhaustive;
           }
         }
       }
 
-      const responses = await Promise.all(tasks);
-      const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
+      if (work.length > 0) {
+        let cursor = 0;
+        const workerCount = Math.min(maxBatchConcurrency, work.length);
+        const worker = async (): Promise<void> => {
+          for (;;) {
+            if (context.signal?.aborted === true) {
+              return;
+            }
+            const task = work[cursor];
+            if (task === undefined) {
+              return;
+            }
+            cursor += 1;
+            try {
+              const reply = await handleRequest(task.method, task.params, context);
+              settled[task.index] =
+                "result" in reply
+                  ? { jsonrpc: "2.0", id: task.id, result: reply.result }
+                  : jsonRpcError(task.id, reply.code, reply.message);
+            } catch {
+              settled[task.index] = jsonRpcError(task.id, JSON_RPC_ERROR_CODES.internalError, "Internal error");
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      }
+
+      const answered = settled.filter((entry): entry is Record<string, unknown> => entry !== undefined);
       return answered.length === 0 ? undefined : answered;
     },
   };

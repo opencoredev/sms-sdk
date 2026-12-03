@@ -770,4 +770,105 @@ describe("createSmsMcpHttpHandler", () => {
     expect(abortBatchRes.status).toBe(499);
     expect(startedIds).toEqual([1]);
   });
+
+  test("suppresses confirmed sms_send cancelled in the same legacy HTTP batch with exact ID type matching", async () => {
+    const adapter = memory({ from: "+15005550006" });
+    const server = createSmsMcpServer(createSmsClient({ adapters: [adapter] }), { allowLiveSend: true });
+    const handler = createSmsMcpHttpHandler(server, { authorize: () => true });
+
+    // Confirmed sms_send (id: 1) + notifications/cancelled (requestId: 1) must record 0 sends,
+    // while unrelated items (including string id: "1") still succeed in input order.
+    const mixedRes = await handler(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "mcp-protocol-version": "2025-03-26",
+        },
+        body: JSON.stringify([
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "sms_send",
+              arguments: { to: "+14155550123", body: "do not send", confirmSend: true },
+            },
+          },
+          { jsonrpc: "2.0", id: "1", method: "ping" },
+          { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } },
+          { jsonrpc: "2.0", id: 2, method: "ping" },
+        ]),
+      }),
+    );
+    expect(mixedRes.status).toBe(200);
+    expect(await mixedRes.json()).toEqual([
+      { jsonrpc: "2.0", id: "1", result: {} },
+      { jsonrpc: "2.0", id: 2, result: {} },
+    ]);
+    expect(adapter.sent).toHaveLength(0);
+
+    // When every request in the batch is cancelled, return 202 with an empty body and 0 sends.
+    const allCancelledRes = await handler(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "mcp-protocol-version": "2025-03-26",
+        },
+        body: JSON.stringify([
+          { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 10 } },
+          {
+            jsonrpc: "2.0",
+            id: 10,
+            method: "tools/call",
+            params: {
+              name: "sms_send",
+              arguments: { to: "+14155550123", body: "also do not send", confirmSend: true },
+            },
+          },
+        ]),
+      }),
+    );
+    expect(allCancelledRes.status).toBe(202);
+    expect(await allCancelledRes.text()).toBe("");
+    expect(adapter.sent).toHaveLength(0);
+
+    // Duplicate ID alongside a same-batch cancellation still rejects the duplicate with id: null and 0 sends.
+    const dupCancelledRes = await handler(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "mcp-protocol-version": "2025-03-26",
+        },
+        body: JSON.stringify([
+          {
+            jsonrpc: "2.0",
+            id: 11,
+            method: "tools/call",
+            params: {
+              name: "sms_send",
+              arguments: { to: "+14155550123", body: "first", confirmSend: true },
+            },
+          },
+          {
+            jsonrpc: "2.0",
+            id: 11,
+            method: "tools/call",
+            params: {
+              name: "sms_send",
+              arguments: { to: "+14155550123", body: "second", confirmSend: true },
+            },
+          },
+          { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 11 } },
+        ]),
+      }),
+    );
+    expect(dupCancelledRes.status).toBe(200);
+    expect(await dupCancelledRes.json()).toEqual([
+      { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Duplicate request id" } },
+    ]);
+    expect(adapter.sent).toHaveLength(0);
+  });
 });

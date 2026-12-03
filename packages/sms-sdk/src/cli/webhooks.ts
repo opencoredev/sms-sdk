@@ -73,6 +73,24 @@ async function readBoundedStreamText(
   }
 }
 
+/** True when a validated `--url` string can be forwarded verbatim as `publicUrl` without tripping Fetch URL normalization. */
+function isVerbatimSignedUrl(url: string): boolean {
+  if (
+    url.length === 0 ||
+    /[\p{Cc}\p{Cf}\p{Z}\s]/u.test(url) ||
+    !/^https?:\/\/[^\\/?#]/i.test(url) ||
+    url.includes("#")
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(url);
+    return !(parsed.search === "" && url.includes("?"));
+  } catch {
+    return false;
+  }
+}
+
 export async function runWebhooks(argv: readonly string[], options: CliOptions): Promise<DoctorExitCode> {
   const [sub, ...rest] = argv;
   if (sub === undefined || sub === "--help" || sub === "-h") {
@@ -301,6 +319,15 @@ export async function runWebhooks(argv: readonly string[], options: CliOptions):
   }
 
   const envValue = (key: string): string => options.env[key] ?? "";
+  // Preserve the exact validated --url for URL-signing providers (Twilio/Plivo) when neither
+  // --public-url nor --trust-proxy is set, because `new Request(url)` percent-encodes characters
+  // like literal apostrophes in query strings.
+  const effectivePublicUrl =
+    publicUrl !== undefined
+      ? publicUrl
+      : !trustProxy && isVerbatimSignedUrl(parsedUrl.url)
+        ? parsedUrl.url
+        : undefined;
   let parseOptions: ParseSmsWebhookOptions;
 
   switch (provider) {
@@ -309,7 +336,7 @@ export async function runWebhooks(argv: readonly string[], options: CliOptions):
         provider: "twilio",
         request,
         credentials: { authToken: values.get("--auth-token") ?? envValue("TWILIO_AUTH_TOKEN") },
-        ...(publicUrl === undefined ? {} : { publicUrl }),
+        ...(effectivePublicUrl === undefined ? {} : { publicUrl: effectivePublicUrl }),
         ...(trustProxy ? { trustProxy } : {}),
       };
       break;
@@ -326,7 +353,7 @@ export async function runWebhooks(argv: readonly string[], options: CliOptions):
         provider: "plivo",
         request,
         credentials: { authToken: values.get("--auth-token") ?? envValue("PLIVO_AUTH_TOKEN") },
-        ...(publicUrl === undefined ? {} : { publicUrl }),
+        ...(effectivePublicUrl === undefined ? {} : { publicUrl: effectivePublicUrl }),
         ...(trustProxy ? { trustProxy } : {}),
       };
       break;
