@@ -121,11 +121,12 @@ export async function runSend(argv: readonly string[], options: CliOptions): Pro
   let validityPeriodSec: number | undefined;
   const rawValidity = values.get("--validity-period");
   if (rawValidity !== undefined) {
-    if (!/^[1-9]\d*$/.test(rawValidity)) {
-      options.io.stderr("error: --validity-period must be a positive integer");
+    const parsedValidity = /^[1-9]\d*$/.test(rawValidity) ? Number(rawValidity) : Number.NaN;
+    if (!Number.isSafeInteger(parsedValidity)) {
+      options.io.stderr("error: --validity-period must be a positive safe integer");
       return 2;
     }
-    validityPeriodSec = Number(rawValidity);
+    validityPeriodSec = parsedValidity;
   }
 
   const rawVonageAuth = values.get("--vonage-auth");

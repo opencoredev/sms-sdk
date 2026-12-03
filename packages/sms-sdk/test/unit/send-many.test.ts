@@ -375,6 +375,18 @@ describe("sms.sendMany", () => {
     expect(baseErr).toBeInstanceOf(ConfigurationError);
     expect(baseErr instanceof ConfigurationError && baseErr.retrySafe).toBe(true);
 
+    // Signal proxy whose own-property trap throws a revoked proxy still surfaces ConfigurationError.
+    const hostileSignal = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor() {
+          throw revokedThrow.proxy;
+        },
+      },
+    ) as unknown as AbortSignal;
+    await expect(sms.sendMany([first], { signal: hostileSignal })).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(sms.send(first, { signal: hostileSignal })).rejects.toBeInstanceOf(ConfigurationError);
+
     // Pre-aborted batch returns one SendAbortedError per item without invoking any input getters.
     const preAborted = new AbortController();
     preAborted.abort(new Error("already cancelled"));

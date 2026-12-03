@@ -1182,6 +1182,35 @@ describe("serveSmsMcpStdio", () => {
       [{ jsonrpc: "2.0", id: 2, result: {} }],
       [{ jsonrpc: "2.0", id: 99, result: {} }],
     ]);
+
+    // 8. A legacy batch containing a confirmed sms_send followed by its cancellation never sends.
+    const liveAdapter = memory({ from: "+15005550006" });
+    const liveMcp = createSmsMcpServer(createSmsClient({ adapters: [liveAdapter] }), { allowLiveSend: true });
+    const sameBatchFrames: unknown[] = [];
+    await serveSmsMcpStdio(liveMcp, {
+      input: (async function* () {
+        yield `${init20250326}\n`;
+        yield `${JSON.stringify([
+          {
+            jsonrpc: "2.0",
+            id: 50,
+            method: "tools/call",
+            params: {
+              name: "sms_send",
+              arguments: { to: "+14155550123", body: "do not send", confirmSend: true },
+            },
+          },
+          { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 50 } },
+          { jsonrpc: "2.0", id: 51, method: "ping" },
+        ])}\n`;
+      })(),
+      write: (line) => {
+        sameBatchFrames.push(JSON.parse(line));
+      },
+    });
+    expect(liveAdapter.sent).toHaveLength(0);
+    expect(sameBatchFrames).toHaveLength(2);
+    expect(sameBatchFrames[1]).toEqual([{ jsonrpc: "2.0", id: 51, result: {} }]);
   });
 
 });

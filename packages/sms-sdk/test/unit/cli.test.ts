@@ -682,5 +682,20 @@ describe("sms-sdk CLI hardening", () => {
       expect(credUrlRes.code).toBe(2);
       expect(credUrlRes.err).toContain("embedded credentials");
     }
+
+    // --validity-period above Number.MAX_SAFE_INTEGER exits 2 as a CLI usage error.
+    const hugeValidityRes = await cli([
+      "send",
+      "--adapter",
+      "twilio",
+      "--to",
+      "+14155550123",
+      "--body",
+      "hi",
+      "--validity-period",
+      "9007199254740993",
+    ]);
+    expect(hugeValidityRes.code).toBe(2);
+    expect(hugeValidityRes.err).toContain("positive safe integer");
   });
 });

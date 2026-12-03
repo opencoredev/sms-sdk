@@ -1577,10 +1577,7 @@ function requireOptionalSignal(
       throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
     }
     return value;
-  } catch (error) {
-    if (error instanceof ConfigurationError) {
-      throw error;
-    }
+  } catch {
     throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
   }
 }

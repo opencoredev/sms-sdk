@@ -353,10 +353,6 @@ export async function runWebhooks(argv: readonly string[], options: CliOptions):
       const explicitUsername = values.get("--username");
       const explicitPassword = values.get("--password");
       const hasExplicitBasic = explicitUsername !== undefined || explicitPassword !== undefined;
-      if (explicitSecret !== undefined && hasExplicitBasic) {
-        options.io.stderr("error: pass either --webhook-secret or --username/--password for sinch, not both");
-        return 2;
-      }
       if (explicitSecret !== undefined) {
         parseOptions = {
           provider: "sinch",
