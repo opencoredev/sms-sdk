@@ -703,6 +703,15 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
     return 2;
   }
 
+  const secretFlagsPassed = ["--auth-token", "--signature-secret", "--password", "--webhook-secret"].filter((flag) =>
+    values.has(flag),
+  );
+  if (secretFlagsPassed.length > 0) {
+    options.io.stderr(
+      `warning: passing secrets via ${secretFlagsPassed.join(", ")} can expose them in shell history and process lists; prefer environment variables.`,
+    );
+  }
+
   const urlRaw = values.get("--url") ?? "https://example.com/webhooks/sms";
   const parsedUrl = parseHttpUrl(urlRaw, "--url");
   if (!parsedUrl.ok) {

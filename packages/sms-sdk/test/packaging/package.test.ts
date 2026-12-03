@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -23,13 +23,16 @@ beforeAll(() => {
   const files: unknown = typeof first === "object" && first !== null && "files" in first ? first.files : undefined;
   packedFiles = Array.isArray(files) ? files.map((file: PackFile) => file.path) : [];
 
-  // Install the real tarball into a throwaway consumer project.
+  // Install the real tarball into a throwaway consumer project so package.json
+  // exports and the `bin` launcher (`node_modules/.bin/sms-sdk`) are both wired.
   consumerDir = mkdtempSync(join(tmpdir(), "sms-sdk-consumer-"));
   const tarball = run("npm", ["pack", "--ignore-scripts", "--pack-destination", consumerDir], PACKAGE_DIR).trim().split("\n").at(-1) ?? "";
-  const target = join(consumerDir, "node_modules", "@opencoredev", "sms-sdk");
-  mkdirSync(target, { recursive: true });
-  run("tar", ["-xzf", join(consumerDir, tarball), "-C", target, "--strip-components=1"], consumerDir);
   writeFileSync(join(consumerDir, "package.json"), JSON.stringify({ name: "consumer", type: "module", private: true }));
+  run(
+    "npm",
+    ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--offline", join(consumerDir, tarball)],
+    consumerDir,
+  );
 }, 180_000);
 
 afterAll(() => {
@@ -289,9 +292,9 @@ export const input: SmsSendInput = {
     expect(run("node", ["--input-type=module", "-e", script], consumerDir).trim()).toBe("message.delivered");
   });
 
-  test("the CLI runs under Node from the installed package", () => {
-    const bin = join(consumerDir, "node_modules/@opencoredev/sms-sdk/dist/cli/bin.js");
-    const help = run("node", [bin, "--help"], consumerDir);
+  test("the installed CLI launcher runs under Node from the installed package", () => {
+    const bin = join(consumerDir, "node_modules/.bin/sms-sdk");
+    const help = run(bin, ["--help"], consumerDir);
     expect(help).toContain("Usage: sms-sdk <command>");
     expect(help).toContain("doctor");
     expect(help).toContain("providers");
@@ -299,7 +302,7 @@ export const input: SmsSendInput = {
     expect(help).toContain("lookup");
     expect(help).toContain("webhooks verify");
     expect(help).toContain("mcp");
-    const providers = JSON.parse(run("node", [bin, "providers", "--json"], consumerDir)) as Array<{ name: string }>;
+    const providers = JSON.parse(run(bin, ["providers", "--json"], consumerDir)) as Array<{ name: string }>;
     expect(providers.map((p) => p.name)).toEqual(["twilio", "telnyx", "plivo", "vonage", "bandwidth", "sinch"]);
 
     const mcpInput = [
@@ -307,7 +310,7 @@ export const input: SmsSendInput = {
       JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
       JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
     ].join("\n") + "\n";
-    const mcpResult = spawnSync("node", [bin, "mcp"], {
+    const mcpResult = spawnSync(bin, ["mcp"], {
       cwd: consumerDir,
       encoding: "utf8",
       input: mcpInput,
