@@ -32,11 +32,55 @@ const server = createSmsMcpServer(sms, {
   allowLiveSend: false, // default; set true only when confirmed live sends are desired
 });
 
+let stdoutError: Error | undefined;
+let rejectPendingWrite: ((error: Error) => void) | undefined;
+process.stdout.on("error", (error: Error) => {
+  stdoutError ??= error;
+  rejectPendingWrite?.(error);
+  rejectPendingWrite = undefined;
+});
+
+const writeLine = (line: string): Promise<void> =>
+  stdoutError
+    ? Promise.reject(stdoutError)
+    : new Promise((resolve, reject) => {
+        let settled = false;
+        let done = false;
+        let drained = true;
+        const onDrain = () => {
+          drained = true;
+          finish();
+        };
+        const finish = (error?: Error | null) => {
+          if (settled) return;
+          if (error) {
+            settled = true;
+            process.stdout.off("drain", onDrain);
+            if (rejectPendingWrite === finish) rejectPendingWrite = undefined;
+            reject(error);
+          } else if (done && drained) {
+            settled = true;
+            if (rejectPendingWrite === finish) rejectPendingWrite = undefined;
+            resolve();
+          }
+        };
+        rejectPendingWrite = finish;
+        let checking = true;
+        const ok = process.stdout.write(line, (error) => {
+          done = true;
+          if (error || !checking) finish(error);
+        });
+        checking = false;
+        if (!ok) {
+          drained = false;
+          process.stdout.once("drain", onDrain);
+        }
+        finish();
+      });
+
 await serveSmsMcpStdio(server, {
   input: process.stdin,
-  write: (line) => {
-    process.stdout.write(line);
-  },
+  write: writeLine,
 });
 ```
 
