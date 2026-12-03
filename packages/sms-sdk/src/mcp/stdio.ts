@@ -20,6 +20,7 @@ type StdioWritableStreamBase = {
   once(event: "drain", listener: () => void): unknown;
   readonly destroyed?: boolean;
   readonly closed?: boolean;
+  readonly errored?: Error | null;
   readonly writableEnded?: boolean;
   readonly writableFinished?: boolean;
 };
@@ -140,7 +141,9 @@ export function createStdioLineWriter(
   let terminalError: Error | undefined;
   let disposed = false;
   let streamClosed = isWritableClosed(stream);
-  let emittedClose = stream.closed === true;
+  let emittedClose = false;
+  let streamErrorEventSeen = false;
+  let closedFallbackDone = false;
   let listenersAttached = true;
   let outstandingCallbacks = 0;
   let pendingErrorEmissions = 0;
@@ -154,17 +157,17 @@ export function createStdioLineWriter(
     }
   };
 
-  const detachStreamListenersIfReady = (): void => {
-    if (!disposed || !listenersAttached) {
-      return;
+  const hasPendingStreamError = (): boolean => {
+    if (streamErrorEventSeen || emittedClose) {
+      return false;
     }
-    if (!emittedClose && (outstandingCallbacks > 0 || pendingErrorEmissions > 0)) {
-      return;
+    if (stream.errored === undefined || stream.errored === null) {
+      return false;
     }
-    listenersAttached = false;
-    clearFallbackTimer();
-    detachErrorListener(stream, onStreamError);
-    detachCloseListener(stream, onStreamClose);
+    if (stream.closed !== true) {
+      return true;
+    }
+    return !closedFallbackDone;
   };
 
   const scheduleFallbackDetach = (): void => {
@@ -172,10 +175,35 @@ export function createStdioLineWriter(
     fallbackDetachTimer = setTimeout(() => {
       fallbackDetachTimer = undefined;
       pendingErrorEmissions = 0;
+      if (stream.closed === true) {
+        closedFallbackDone = true;
+      }
       detachStreamListenersIfReady();
     }, 0);
     // Do not keep the runtime alive solely to clear a deferred error guard.
     (fallbackDetachTimer as { unref?: () => void }).unref?.();
+  };
+
+  const detachStreamListenersIfReady = (): void => {
+    if (!disposed || !listenersAttached) {
+      return;
+    }
+    if (!emittedClose && (outstandingCallbacks > 0 || pendingErrorEmissions > 0 || hasPendingStreamError())) {
+      if (
+        stream.errored !== undefined &&
+        stream.errored !== null &&
+        stream.closed === true &&
+        !closedFallbackDone &&
+        fallbackDetachTimer === undefined
+      ) {
+        scheduleFallbackDetach();
+      }
+      return;
+    }
+    listenersAttached = false;
+    clearFallbackTimer();
+    detachErrorListener(stream, onStreamError);
+    detachCloseListener(stream, onStreamClose);
   };
 
   const recordError = (rawError: unknown): Error => {
@@ -198,6 +226,7 @@ export function createStdioLineWriter(
   };
 
   const onStreamError = (error: Error): void => {
+    streamErrorEventSeen = true;
     if (pendingErrorEmissions > 0) {
       pendingErrorEmissions -= 1;
       if (pendingErrorEmissions === 0) {
@@ -283,12 +312,17 @@ export function createStdioLineWriter(
           writeDone = true;
           if (error) {
             // Node frequently emits the matching stream "error" event on nextTick
-            // after invoking the write callback; hold the error listener across it.
+            // or after async _destroy; hold the error listener across it.
             pendingErrorEmissions += 1;
             scheduleFallbackDetach();
             finish(recordError(error));
           } else if (!checkingBackpressure) {
-            finish();
+            if (needDrain && !drained && (streamClosed || isWritableClosed(stream))) {
+              streamClosed = true;
+              finish(recordError(new Error("Writable stream closed before write completed.")));
+            } else {
+              finish();
+            }
           }
           detachStreamListenersIfReady();
         });

@@ -1937,5 +1937,74 @@ describe("MCP round-2 hardening regressions", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(lateErrorWritable.listenerCount("error")).toBe(0);
     expect(lateErrorWritable.listenerCount("close")).toBe(0);
+
+    // Async _destroy (both emitClose: true and false) keeps the error listener until destruction emits EPIPE.
+    for (const emitClose of [true, false]) {
+      const asyncDestroyWritable = new Writable({
+        emitClose,
+        write(_chunk, _enc, cb) {
+          cb(Object.assign(new Error("async destroy EPIPE"), { code: "EPIPE" }));
+        },
+        destroy(err, cb) {
+          setTimeout(() => cb(err), 30);
+        },
+      });
+      const asyncWriter = createStdioLineWriter(asyncDestroyWritable);
+      try {
+        await expect(asyncWriter("boom\n")).rejects.toThrow("EPIPE");
+      } finally {
+        asyncWriter.dispose();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(asyncDestroyWritable.listenerCount("error")).toBe(0);
+      expect(asyncDestroyWritable.listenerCount("close")).toBe(0);
+    }
+
+    // Idle destroy(error) before or after creating the writer still absorbs the queued error on dispose.
+    {
+      const idleWritable = new Writable({ write(_c, _e, cb) { cb(null); } });
+      const idleWriter = createStdioLineWriter(idleWritable);
+      idleWritable.destroy(Object.assign(new Error("idle EPIPE"), { code: "EPIPE" }));
+      idleWriter.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(idleWritable.listenerCount("error")).toBe(0);
+      expect(idleWritable.listenerCount("close")).toBe(0);
+    }
+    {
+      const lateCreatedWritable = new Writable({ write(_c, _e, cb) { cb(null); } });
+      lateCreatedWritable.destroy(Object.assign(new Error("late created EPIPE"), { code: "EPIPE" }));
+      const lateCreatedWriter = createStdioLineWriter(lateCreatedWritable);
+      lateCreatedWriter.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(lateCreatedWritable.listenerCount("error")).toBe(0);
+      expect(lateCreatedWritable.listenerCount("close")).toBe(0);
+    }
+
+    // Backpressured Writable terminated without a close event (autoDestroy: false end() or emitClose: false destroy()).
+    for (const mode of ["finish", "no-close"] as const) {
+      let releaseWrite!: () => void;
+      const noCloseWritable = new Writable({
+        highWaterMark: 1,
+        autoDestroy: mode !== "finish",
+        emitClose: mode !== "no-close",
+        write(_chunk, _enc, cb) {
+          releaseWrite = () => cb(null);
+        },
+      });
+      const noCloseWriter = createStdioLineWriter(noCloseWritable);
+      const pending = noCloseWriter("12345\n");
+      if (mode === "finish") {
+        noCloseWritable.end();
+      } else {
+        noCloseWritable.destroy();
+      }
+      releaseWrite();
+      await expect(pending).rejects.toThrow("closed");
+      expect(noCloseWritable.listenerCount("drain")).toBe(0);
+      noCloseWriter.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(noCloseWritable.listenerCount("error")).toBe(0);
+      expect(noCloseWritable.listenerCount("close")).toBe(0);
+    }
   });
 });
