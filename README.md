@@ -88,6 +88,12 @@ const event = await parseSmsWebhook({
 
 See [Receive webhooks](https://www.sms-sdk.com/receiving/webhooks) for Next.js, Hono, and Bun handlers.
 
+## Batch sending, CLI, and MCP (0.2.0)
+
+- **Batch sending:** `sms.sendMany(messages, { concurrency, signal })` returns ordered `{ ok, index, result | error }` entries and defaults to sequential sends (`concurrency: 1`).
+- **CLI:** `npx @opencoredev/sms-sdk` ships `doctor`, `providers`, `send` (dry-run by default), `lookup`, `webhooks verify`, and `mcp`.
+- **MCP server:** `@opencoredev/sms-sdk/mcp` exposes `sms_capabilities`, `sms_estimate_segments`, `sms_validate`, `sms_get_message`, and dry-run-by-default `sms_send` over stdio or Streamable HTTP with zero dependencies.
+
 ## Documentation
 
 Full documentation lives at **[www.sms-sdk.com](https://www.sms-sdk.com)**. Coding agents can read it as Markdown, through [`llms.txt`](https://www.sms-sdk.com/llms.txt), or with the MCP server:

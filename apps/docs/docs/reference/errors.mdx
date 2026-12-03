@@ -51,7 +51,7 @@ Parts of this page ship in 0.2.0: `MessageLookupError`, `WebhookPayloadError.rea
 | `WebhookPayloadError` | `webhook_payload` | false | Respond 413 if `reason === "body_too_large"`, otherwise 400 and log. |
 | `MessageLookupError` | `message_lookup_failed` | false | Try the lookup again later. Never resend because of it. |
 
-`createSmsClient`, the adapter factories, `send()`, `getMessage()`, and the webhook parsers throw `ConfigurationError` for invalid setup or malformed call options. `parseSmsWebhook` and `parseSmsWebhooks` throw the two webhook errors. `getMessage()` throws `MessageLookupError`. `send()` throws the rest.
+`createSmsClient`, the adapter factories, `send()`, `sendMany()`, `getMessage()`, the webhook parsers, and the `@opencoredev/sms-sdk/mcp` factories throw `ConfigurationError` for invalid setup or malformed call options. `parseSmsWebhook` and `parseSmsWebhooks` throw the two webhook errors. `getMessage()` throws `MessageLookupError`. `send()` throws the rest (and `sendMany()` settles them per item).
 
 ## `SmsError`
 

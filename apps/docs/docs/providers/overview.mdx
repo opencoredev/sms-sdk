@@ -39,18 +39,18 @@ None of the providers documents send idempotency for SMS, so no adapter has nati
 
 ## Capabilities
 
-| | Twilio | Telnyx | Plivo | Vonage (JWT) | Vonage (Basic) | Bandwidth | Sinch |
+| | Twilio | Telnyx | Plivo | Vonage JWT | Vonage Basic | Bandwidth | Sinch |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| MMS (`mediaUrls`) | ✅ max 10 | ✅ | ✅ | ❌ | ❌ | ✅ (0.2.0+) | ❌ |
-| Scheduling (`sendAt`) | ✅ Messaging Service only | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
-| Validity period (`validityPeriodSec`) | 1 to 36,000 s | ❌ | 5 to 10,799 s | 20 to 604,800 s | 20 to 604,800 s | ❌ | 1 to 2,592,000 s |
+| MMS (`mediaUrls`) | ✅ max 10 | ✅ | ✅ | ❌ | ❌ | ✅\* | ❌ |
+| Scheduling (`sendAt`) | ✅ Msg Svc | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Validity (`validityPeriodSec`) | 1–36,000 s | ❌ | 5–10,799 s | 20–604,800 s | 20–604,800 s | ❌ | 1–2,592,000 s |
 | Per-message `webhookUrl` | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
-| Delivery status webhooks | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| Delivery webhooks | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
 | Inbound webhooks | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
-| STOP/HELP detection | ✅ provider `OptOutType` | Keyword | Keyword | Keyword | ❌ | Keyword | Keyword |
-| Webhook replay window | None | 300 s | None | 300 s | n/a | None | 300 s with HMAC, none with Basic |
+| STOP/HELP detection | ✅ `OptOutType` | Keyword | Keyword | Keyword | ❌ | Keyword | Keyword |
+| Replay window | None | 300 s | None | 300 s | n/a | None | 300 s HMAC / none Basic |
 
-Every adapter sends text. An unsupported field throws `UnsupportedFieldError` before any request, so nothing is sent. "Keyword" means SMS SDK detects STOP and HELP in the message text; Twilio also reports its own opt-out signal. Without a replay window, store each event's `dedupeKey` and skip repeats, as covered in [Webhook security](/receiving/webhook-security).
+\* Bandwidth MMS (`mediaUrls`) ships in 0.2.0. Every adapter sends text. An unsupported field throws `UnsupportedFieldError` before any request, so nothing is sent. "Keyword" means SMS SDK detects STOP and HELP in the message text; Twilio also reports its own opt-out signal (`OptOutType`) and limits scheduling to Messaging Services. Without a replay window, store each event's `dedupeKey` and skip repeats, as covered in [Webhook security](/receiving/webhook-security).
 
 ## Sender types
 
@@ -59,8 +59,8 @@ Every adapter sends text. An unsupported field throws `UnsupportedFieldError` be
 | Long code | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Toll-free | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Short code | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
-| Alphanumeric sender ID | ✅ | ✅ needs `messagingProfileId` | ✅ | ✅ | ❌ | ✅ |
-| `{ messagingService }` | Messaging Service SID | Messaging profile ID | Powerpack UUID | ❌ | ❌ | ❌ |
+| Alphanumeric ID | ✅ | ✅ profile ID | ✅ | ✅ | ❌ | ✅ |
+| `{ messagingService }` | Msg Svc SID | Profile ID | Powerpack | ❌ | ❌ | ❌ |
 
 This table says what the adapter can send from. The provider and the carriers decide whether your account may use that sender in a given country. Each provider page lists its rules under Senders, and [Registration and consent](/providers/registration-and-consent) covers 10DLC, toll-free verification, short codes, and sender IDs.
 
