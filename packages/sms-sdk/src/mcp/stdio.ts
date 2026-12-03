@@ -435,6 +435,8 @@ type Tracked = {
   readonly id: JsonRpcId;
   readonly controller: AbortController;
   readonly key: string;
+  readonly isInitialize: boolean;
+  readonly onSettled?: () => void;
 };
 
 type Work =
@@ -450,6 +452,10 @@ type Work =
       readonly onDone?: () => Promise<void>;
     };
 
+type TransportState = {
+  writeError: { readonly value: unknown } | undefined;
+};
+
 function parseJsonLine(line: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
   try {
     return { ok: true, value: JSON.parse(line) };
@@ -458,67 +464,85 @@ function parseJsonLine(line: string): { readonly ok: true; readonly value: unkno
   }
 }
 
-/**
- * Serves an {@link SmsMcpServer} over newline-delimited JSON on stdio.
- * Stdout carries protocol frames only. Requests run concurrently up to
- * `maxInFlight`, outgoing writes honor async backpressure with a bounded output
- * budget, write failures terminate immediately, and validated
- * `notifications/cancelled` notifications abort matching queued or active
- * requests.
- */
-export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdioOptions): Promise<void> {
-  if (!isRecord(server) || typeof server.handle !== "function") {
-    throw new ConfigurationError("serveSmsMcpStdio requires a valid SmsMcpServer.");
+function concatChunks(chunks: readonly Uint8Array[], totalBytes: number): Uint8Array {
+  if (chunks.length === 1 && chunks[0] !== undefined) {
+    return chunks[0];
   }
-  if (
-    !isRecord(options) ||
-    typeof options.write !== "function" ||
-    options.input === null ||
-    options.input === undefined ||
-    typeof (options.input as unknown as Record<PropertyKey, unknown>)[Symbol.asyncIterator] !== "function"
-  ) {
-    throw new ConfigurationError("serveSmsMcpStdio requires input and write options.");
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const part of chunks) {
+    merged.set(part, offset);
+    offset += part.byteLength;
   }
+  return merged;
+}
 
-  const maxBytes = requireIntegerOption({
-    value: options.maxMessageBytes,
-    fallback: 1_048_576,
-    min: 1,
-    name: "maxMessageBytes",
-  });
-  const maxInFlight = requireIntegerOption({
-    value: options.maxInFlight,
-    fallback: 16,
-    min: 1,
-    name: "maxInFlight",
-  });
-  const maxQueued = requireIntegerOption({
-    value: options.maxQueued,
-    fallback: 256,
-    min: 0,
-    name: "maxQueued",
-  });
-  const maxPendingWrites = maxInFlight + maxQueued;
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
 
-  const encoder = new TextEncoder();
-  const fatalDecoder = new TextDecoder("utf-8", { fatal: true });
-  const activeIds = new Set<string>();
-  const controllers = new Map<string, AbortController>();
-  const notificationControllers = new Set<AbortController>();
-  const queue: Work[] = [];
-  let inFlight = 0;
-  let lineChunks: Uint8Array[] = [];
-  let lineBytes = 0;
-  let lineInvalidUtf8 = false;
-  let pendingHighSurrogate = "";
-  let discarding = false;
+function serializeSingleFrame(id: JsonRpcId, response: Record<string, unknown>): string {
+  return `${encodeJsonRpcReply(response, id)}\n`;
+}
+
+function serializeBatchFrame(
+  entries: readonly { readonly response: Record<string, unknown>; readonly fallbackId: JsonRpcId | null }[],
+): string {
+  return `[${entries.map((entry) => encodeJsonRpcReply(entry.response, entry.fallbackId)).join(",")}]\n`;
+}
+
+function extractNegotiatedProtocolVersion(id: JsonRpcId, response: Record<string, unknown>): string | undefined {
+  try {
+    if (response["jsonrpc"] !== "2.0" || response["id"] !== id) {
+      return undefined;
+    }
+    if (Object.hasOwn(response, "error") || !Object.hasOwn(response, "result")) {
+      return undefined;
+    }
+    const result = response["result"];
+    if (!isRecord(result)) {
+      return undefined;
+    }
+    const version = result["protocolVersion"];
+    return typeof version === "string" ? version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+type StdioOutputQueue = {
+  readonly notifyCapacity: () => void;
+  readonly waitForReadCapacity: () => Promise<void>;
+  readonly enqueueWrite: (serialize: () => string, ownedKeys?: readonly string[]) => Promise<void>;
+  readonly send: (message: unknown) => Promise<void>;
+  readonly sendOwned: (message: unknown, ownedKeys: readonly string[]) => Promise<void>;
+  readonly drainWrites: () => Promise<void>;
+};
+
+function createStdioOutputQueue(
+  write: (line: string) => void | Promise<void>,
+  maxPendingWrites: number,
+  transportState: TransportState,
+  releaseIds: (keys: readonly string[]) => void,
+  onWriteFailure: (error: unknown) => void,
+): StdioOutputQueue {
   let writeChain: Promise<void> = Promise.resolve();
   let pendingWrites = 0;
   const writeSlotWaiters: Array<(acquired: boolean) => void> = [];
   const readCapacityWaiters: Array<() => void> = [];
-  const transportState: { writeError: { readonly value: unknown } | undefined } = { writeError: undefined };
-  let onFatalWake: (() => void) | undefined;
-  let onDrainComplete: (() => void) | undefined;
 
   const notifyCapacity = (): void => {
     if (transportState.writeError !== undefined) {
@@ -566,81 +590,6 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     }
   };
 
-  const failTransport = (error: unknown): void => {
-    if (transportState.writeError !== undefined) {
-      return;
-    }
-    transportState.writeError = { value: error };
-    for (const work of queue.splice(0, queue.length)) {
-      if (work.kind === "request") {
-        work.item.controller.abort(error);
-        controllers.delete(work.item.key);
-      } else {
-        work.controller.abort(error);
-        notificationControllers.delete(work.controller);
-      }
-    }
-    for (const controller of controllers.values()) {
-      controller.abort(error);
-    }
-    for (const controller of notificationControllers) {
-      controller.abort(error);
-    }
-    controllers.clear();
-    notificationControllers.clear();
-    activeIds.clear();
-    notifyCapacity();
-    const wake = onFatalWake;
-    onFatalWake = undefined;
-    wake?.();
-    const drain = onDrainComplete;
-    onDrainComplete = undefined;
-    drain?.();
-  };
-
-  const concatChunks = (chunks: readonly Uint8Array[], totalBytes: number): Uint8Array => {
-    if (chunks.length === 1 && chunks[0] !== undefined) {
-      return chunks[0];
-    }
-    const merged = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const part of chunks) {
-      merged.set(part, offset);
-      offset += part.byteLength;
-    }
-    return merged;
-  };
-
-  const hasLoneSurrogate = (text: string): boolean => {
-    for (let i = 0; i < text.length; i += 1) {
-      const code = text.charCodeAt(i);
-      if (code >= 0xd800 && code <= 0xdbff) {
-        const next = text.charCodeAt(i + 1);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          i += 1;
-        } else {
-          return true;
-        }
-      } else if (code >= 0xdc00 && code <= 0xdfff) {
-        return true;
-      }
-    }
-    return false;
-  };
-
-  const releaseIds = (keys: readonly string[]): void => {
-    for (const key of keys) {
-      activeIds.delete(key);
-    }
-  };
-
-  const serializeSingleFrame = (id: JsonRpcId, response: Record<string, unknown>): string =>
-    `${encodeJsonRpcReply(response, id)}\n`;
-
-  const serializeBatchFrame = (
-    entries: readonly { readonly response: Record<string, unknown>; readonly fallbackId: JsonRpcId | null }[],
-  ): string => `[${entries.map((entry) => encodeJsonRpcReply(entry.response, entry.fallbackId)).join(",")}]\n`;
-
   const enqueueWrite = (serialize: () => string, ownedKeys: readonly string[] = []): Promise<void> => {
     const runWithSlot = (): Promise<void> => {
       let frame: string;
@@ -658,9 +607,9 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
             return;
           }
           try {
-            await options.write(frame);
+            await write(frame);
           } catch (error) {
-            failTransport(error);
+            onWriteFailure(error);
           }
         })
         .finally(() => {
@@ -689,25 +638,85 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     });
   };
 
-  const send = (message: unknown): Promise<void> => enqueueWrite(() => `${JSON.stringify(message)}\n`);
+  return {
+    notifyCapacity,
+    waitForReadCapacity,
+    enqueueWrite,
+    send: (message: unknown) => enqueueWrite(() => `${JSON.stringify(message)}\n`),
+    sendOwned: (message: unknown, ownedKeys: readonly string[]) =>
+      enqueueWrite(() => `${JSON.stringify(message)}\n`, ownedKeys),
+    drainWrites: () => writeChain,
+  };
+}
 
-  const sendOwned = (message: unknown, ownedKeys: readonly string[]): Promise<void> =>
-    enqueueWrite(() => `${JSON.stringify(message)}\n`, ownedKeys);
+type StdioDispatcher = {
+  readonly acceptLine: (line: string) => void;
+  readonly releaseIds: (keys: readonly string[]) => void;
+  readonly abortAll: (error: unknown) => void;
+  readonly drain: () => Promise<void>;
+};
 
-  function cancelNotification(params: Record<string, unknown>): void {
+function createStdioDispatcher(
+  server: SmsMcpServer,
+  getOutput: () => StdioOutputQueue,
+  maxInFlight: number,
+  maxQueued: number,
+  transportState: TransportState,
+): StdioDispatcher {
+  const activeIds = new Set<string>();
+  const controllers = new Map<string, AbortController>();
+  const notificationControllers = new Set<AbortController>();
+  const queue: Work[] = [];
+  const pendingInits = new Set<Promise<void>>();
+  let inFlight = 0;
+  let pendingDeferred = 0;
+  let deferredBatchChain: Promise<void> = Promise.resolve();
+  let negotiatedProtocolVersion: string | undefined;
+  let onDrainComplete: (() => void) | undefined;
+
+  const checkDrain = (): void => {
+    if (inFlight === 0 && queue.length === 0 && pendingDeferred === 0 && onDrainComplete !== undefined) {
+      const done = onDrainComplete;
+      onDrainComplete = undefined;
+      done();
+    }
+  };
+
+  const releaseIds = (keys: readonly string[]): void => {
+    for (const key of keys) {
+      activeIds.delete(key);
+    }
+  };
+
+  const cancelNotification = (params: Record<string, unknown>): void => {
     const requestId = Object.hasOwn(params, "requestId") ? params["requestId"] : undefined;
     if (isRequestId(requestId)) {
       controllers.get(JSON.stringify(requestId))?.abort();
     }
-  }
+  };
 
-  function trackReserved(message: unknown, id: JsonRpcId, key: string): Tracked {
+  const trackReserved = (message: unknown, id: JsonRpcId, key: string, isInitialize: boolean): Tracked => {
     const controller = new AbortController();
     controllers.set(key, controller);
-    return { message, id, controller, key };
-  }
+    if (!isInitialize) {
+      return { message, id, controller, key, isInitialize: false };
+    }
+    let resolveInit!: () => void;
+    const initPromise = new Promise<void>((resolve) => {
+      resolveInit = resolve;
+    });
+    pendingInits.add(initPromise);
+    let settled = false;
+    const onSettled = (): void => {
+      if (settled) return;
+      settled = true;
+      pendingInits.delete(initPromise);
+      resolveInit();
+    };
+    return { message, id, controller, key, isInitialize: true, onSettled };
+  };
 
-  async function answer(item: Tracked): Promise<Record<string, unknown> | undefined> {
+  const answer = async (item: Tracked): Promise<Record<string, unknown> | undefined> => {
     try {
       if (item.controller.signal.aborted || transportState.writeError !== undefined) {
         return undefined;
@@ -719,6 +728,12 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       if (!isRecord(response)) {
         return jsonRpcError(item.id, JSON_RPC_ERROR_CODES.internalError, "Internal error");
       }
+      if (item.isInitialize) {
+        const version = extractNegotiatedProtocolVersion(item.id, response);
+        if (version !== undefined) {
+          negotiatedProtocolVersion = version;
+        }
+      }
       return response;
     } catch {
       if (item.controller.signal.aborted || transportState.writeError !== undefined) {
@@ -729,10 +744,11 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       if (controllers.get(item.key) === item.controller) {
         controllers.delete(item.key);
       }
+      item.onSettled?.();
     }
-  }
+  };
 
-  function pump(): void {
+  const pump = (): void => {
     while (inFlight < maxInFlight && transportState.writeError === undefined) {
       const work = queue.shift();
       if (work === undefined) {
@@ -764,25 +780,21 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         } finally {
           inFlight -= 1;
           pump();
-          if (inFlight === 0 && queue.length === 0 && onDrainComplete !== undefined) {
-            const done = onDrainComplete;
-            onDrainComplete = undefined;
-            done();
-          }
+          checkDrain();
         }
       })();
     }
-  }
+  };
 
-  function admits(count: number): boolean {
-    return queue.length + count - Math.max(0, maxInFlight - inFlight) <= maxQueued;
-  }
+  const admits = (count: number): boolean => queue.length + count - Math.max(0, maxInFlight - inFlight) <= maxQueued;
 
-  function classifyBatchItem(raw: unknown):
+  const classifyBatchItem = (
+    raw: unknown,
+  ):
     | { readonly kind: "none" }
     | { readonly kind: "notification"; readonly raw: unknown }
     | { readonly kind: "invalid"; readonly id: JsonRpcId | null; readonly code: number; readonly message: string }
-    | { readonly kind: "request"; readonly id: JsonRpcId; readonly raw: unknown } {
+    | { readonly kind: "request"; readonly id: JsonRpcId; readonly method: string; readonly raw: unknown } => {
     if (Array.isArray(raw)) {
       return {
         kind: "invalid",
@@ -805,148 +817,186 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       case "invalid":
         return { kind: "invalid", id: envelope.id, code: envelope.code, message: envelope.message };
       case "request":
-        return { kind: "request", id: envelope.id, raw };
+        return { kind: "request", id: envelope.id, method: envelope.method, raw };
       default: {
         const _exhaustive: never = envelope;
         return _exhaustive;
       }
     }
-  }
+  };
 
-  function accept(line: string): void {
-    if (transportState.writeError !== undefined || line.trim() === "") {
+  const dispatchBatchArray = (message: readonly unknown[]): void => {
+    const output = getOutput();
+    if (transportState.writeError !== undefined) {
       return;
     }
-    const parsed = parseJsonLine(line);
-    if (!parsed.ok) {
-      void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
+    if (negotiatedProtocolVersion === "2025-06-18") {
+      void output.send(
+        jsonRpcError(
+          null,
+          JSON_RPC_ERROR_CODES.invalidRequest,
+          "Batch requests are not supported in MCP protocol version 2025-06-18",
+        ),
+      );
       return;
     }
-    const message = parsed.value;
+    if (message.length === 0) {
+      void output.send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request"));
+      return;
+    }
 
-    if (Array.isArray(message)) {
-      if (message.length === 0) {
-        void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request"));
-        return;
+    const classified = message.map(classifyBatchItem);
+    const responses: (Record<string, unknown> | undefined)[] = Array.from({ length: classified.length });
+    const slotFallbackIds: (JsonRpcId | null)[] = Array.from<JsonRpcId | null>({ length: classified.length }).fill(null);
+    type BatchWorkEntry =
+      | {
+          readonly kind: "request";
+          readonly index: number;
+          readonly id: JsonRpcId;
+          readonly method: string;
+          readonly key: string;
+          readonly raw: unknown;
+        }
+      | { readonly kind: "notification"; readonly raw: unknown };
+    const executable: BatchWorkEntry[] = [];
+    const batchOwnedKeys: string[] = [];
+
+    for (const [index, entry] of classified.entries()) {
+      if (entry.kind === "none") {
+        responses[index] = undefined;
+        continue;
       }
-      const classified = message.map(classifyBatchItem);
-      const responses: (Record<string, unknown> | undefined)[] = Array.from({ length: classified.length });
-      const slotFallbackIds: (JsonRpcId | null)[] = Array.from<JsonRpcId | null>({ length: classified.length }).fill(null);
-      type BatchWorkEntry =
-        | { readonly kind: "request"; readonly index: number; readonly id: JsonRpcId; readonly key: string; readonly raw: unknown }
-        | { readonly kind: "notification"; readonly raw: unknown };
-      const executable: BatchWorkEntry[] = [];
-      const batchOwnedKeys: string[] = [];
-
-      for (const [index, entry] of classified.entries()) {
-        if (entry.kind === "none") {
-          responses[index] = undefined;
-          continue;
-        }
-        if (entry.kind === "notification") {
-          responses[index] = undefined;
-          executable.push({ kind: "notification", raw: entry.raw });
-          continue;
-        }
-        if (entry.kind === "invalid") {
-          if (entry.id !== null) {
-            const key = JSON.stringify(entry.id);
-            if (activeIds.has(key)) {
-              responses[index] = jsonRpcError(null, entry.code, entry.message);
-            } else {
-              activeIds.add(key);
-              batchOwnedKeys.push(key);
-              slotFallbackIds[index] = entry.id;
-              responses[index] = jsonRpcError(entry.id, entry.code, entry.message);
-            }
-          } else {
+      if (entry.kind === "notification") {
+        responses[index] = undefined;
+        executable.push({ kind: "notification", raw: entry.raw });
+        continue;
+      }
+      if (entry.kind === "invalid") {
+        if (entry.id !== null) {
+          const key = JSON.stringify(entry.id);
+          if (activeIds.has(key)) {
             responses[index] = jsonRpcError(null, entry.code, entry.message);
+          } else {
+            activeIds.add(key);
+            batchOwnedKeys.push(key);
+            slotFallbackIds[index] = entry.id;
+            responses[index] = jsonRpcError(entry.id, entry.code, entry.message);
           }
-          continue;
-        }
-        const key = JSON.stringify(entry.id);
-        if (activeIds.has(key)) {
-          responses[index] = jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id");
         } else {
-          activeIds.add(key);
-          batchOwnedKeys.push(key);
-          slotFallbackIds[index] = entry.id;
-          executable.push({ kind: "request", index, id: entry.id, key, raw: entry.raw });
+          responses[index] = jsonRpcError(null, entry.code, entry.message);
         }
+        continue;
       }
-
-      if (executable.length === 0) {
-        const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
-        if (answered.length > 0) {
-          void sendOwned(answered, batchOwnedKeys);
-        } else {
-          releaseIds(batchOwnedKeys);
-        }
-        return;
+      const key = JSON.stringify(entry.id);
+      if (activeIds.has(key)) {
+        responses[index] = jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id");
+      } else {
+        activeIds.add(key);
+        batchOwnedKeys.push(key);
+        slotFallbackIds[index] = entry.id;
+        executable.push({ kind: "request", index, id: entry.id, method: entry.method, key, raw: entry.raw });
       }
+    }
 
-      if (!admits(executable.length)) {
-        for (const item of executable) {
-          if (item.kind === "request") {
-            responses[item.index] = jsonRpcError(item.id, SERVER_BUSY_CODE, "Server busy");
-          }
-        }
-        const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
-        if (answered.length > 0) {
-          void sendOwned(answered, batchOwnedKeys);
-        } else {
-          releaseIds(batchOwnedKeys);
-        }
-        return;
+    if (executable.length === 0) {
+      const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
+      if (answered.length > 0) {
+        void output.sendOwned(answered, batchOwnedKeys);
+      } else {
+        releaseIds(batchOwnedKeys);
       }
-
-      let remaining = executable.length;
-      const finishBatchSlot = async (): Promise<void> => {
-        remaining -= 1;
-        if (remaining > 0) return;
-        const answeredEntries: Array<{
-          readonly response: Record<string, unknown>;
-          readonly fallbackId: JsonRpcId | null;
-        }> = [];
-        for (let i = 0; i < responses.length; i += 1) {
-          const itemResponse = responses[i];
-          if (itemResponse !== undefined) {
-            answeredEntries.push({ response: itemResponse, fallbackId: slotFallbackIds[i] ?? null });
-          }
-        }
-        if (answeredEntries.length > 0) {
-          await enqueueWrite(() => serializeBatchFrame(answeredEntries), batchOwnedKeys);
-        } else {
-          releaseIds(batchOwnedKeys);
-        }
-      };
-
-      for (const entry of executable) {
-        if (entry.kind === "notification") {
-          const controller = new AbortController();
-          notificationControllers.add(controller);
-          queue.push({
-            kind: "notification",
-            message: entry.raw,
-            controller,
-            onDone: finishBatchSlot,
-          });
-        } else {
-          const tracked = trackReserved(entry.raw, entry.id, entry.key);
-          queue.push({
-            kind: "request",
-            item: tracked,
-            settle: async (response) => {
-              responses[entry.index] = response;
-              await finishBatchSlot();
-            },
-          });
-        }
-      }
-      pump();
       return;
     }
 
+    if (!admits(executable.length)) {
+      for (const item of executable) {
+        if (item.kind === "request") {
+          responses[item.index] = jsonRpcError(item.id, SERVER_BUSY_CODE, "Server busy");
+        }
+      }
+      const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
+      if (answered.length > 0) {
+        void output.sendOwned(answered, batchOwnedKeys);
+      } else {
+        releaseIds(batchOwnedKeys);
+      }
+      return;
+    }
+
+    let remaining = executable.length;
+    const finishBatchSlot = async (): Promise<void> => {
+      remaining -= 1;
+      if (remaining > 0) return;
+      const answeredEntries: Array<{
+        readonly response: Record<string, unknown>;
+        readonly fallbackId: JsonRpcId | null;
+      }> = [];
+      for (let i = 0; i < responses.length; i += 1) {
+        const itemResponse = responses[i];
+        if (itemResponse !== undefined) {
+          answeredEntries.push({ response: itemResponse, fallbackId: slotFallbackIds[i] ?? null });
+        }
+      }
+      if (answeredEntries.length > 0) {
+        await output.enqueueWrite(() => serializeBatchFrame(answeredEntries), batchOwnedKeys);
+      } else {
+        releaseIds(batchOwnedKeys);
+      }
+    };
+
+    for (const entry of executable) {
+      if (entry.kind === "notification") {
+        const controller = new AbortController();
+        notificationControllers.add(controller);
+        queue.push({
+          kind: "notification",
+          message: entry.raw,
+          controller,
+          onDone: finishBatchSlot,
+        });
+      } else {
+        const tracked = trackReserved(entry.raw, entry.id, entry.key, entry.method === "initialize");
+        queue.push({
+          kind: "request",
+          item: tracked,
+          settle: async (response) => {
+            responses[entry.index] = response;
+            await finishBatchSlot();
+          },
+        });
+      }
+    }
+    pump();
+  };
+
+  const acceptBatchArray = (message: readonly unknown[]): void => {
+    // If an initialize request is still settling, defer array dispatch until
+    // the negotiated protocol version is known without blocking stdin reads
+    // (so notifications/cancelled frames still arrive immediately).
+    if (pendingInits.size === 0 && pendingDeferred === 0) {
+      dispatchBatchArray(message);
+      return;
+    }
+    if (pendingDeferred >= Math.max(1, maxQueued)) {
+      void getOutput().send(jsonRpcError(null, SERVER_BUSY_CODE, "Server busy"));
+      return;
+    }
+    pendingDeferred += 1;
+    const waitForInits = Promise.all(pendingInits);
+    deferredBatchChain = deferredBatchChain
+      .then(() => waitForInits)
+      .then(() => {
+        try {
+          dispatchBatchArray(message);
+        } finally {
+          pendingDeferred -= 1;
+          checkDrain();
+        }
+      });
+  };
+
+  const acceptSingleMessage = (message: unknown): void => {
+    const output = getOutput();
     const envelope = classifyJsonRpcEnvelope(message);
     switch (envelope.kind) {
       case "notification": {
@@ -970,34 +1020,34 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         if (envelope.id !== null) {
           const key = JSON.stringify(envelope.id);
           if (activeIds.has(key)) {
-            void send(jsonRpcError(null, envelope.code, envelope.message));
+            void output.send(jsonRpcError(null, envelope.code, envelope.message));
           } else {
             activeIds.add(key);
-            void sendOwned(jsonRpcError(envelope.id, envelope.code, envelope.message), [key]);
+            void output.sendOwned(jsonRpcError(envelope.id, envelope.code, envelope.message), [key]);
           }
         } else {
-          void send(jsonRpcError(null, envelope.code, envelope.message));
+          void output.send(jsonRpcError(null, envelope.code, envelope.message));
         }
         return;
       }
       case "request": {
         const key = JSON.stringify(envelope.id);
         if (activeIds.has(key)) {
-          void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id"));
+          void output.send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id"));
           return;
         }
         activeIds.add(key);
         if (!admits(1)) {
-          void sendOwned(jsonRpcError(envelope.id, SERVER_BUSY_CODE, "Server busy"), [key]);
+          void output.sendOwned(jsonRpcError(envelope.id, SERVER_BUSY_CODE, "Server busy"), [key]);
           return;
         }
-        const tracked = trackReserved(message, envelope.id, key);
+        const tracked = trackReserved(message, envelope.id, key, envelope.method === "initialize");
         queue.push({
           kind: "request",
           item: tracked,
           settle: async (response) => {
             if (response !== undefined) {
-              await enqueueWrite(() => serializeSingleFrame(tracked.id, response), [tracked.key]);
+              await output.enqueueWrite(() => serializeSingleFrame(tracked.id, response), [tracked.key]);
             } else {
               activeIds.delete(tracked.key);
             }
@@ -1011,9 +1061,291 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         void _exhaustive;
       }
     }
+  };
+
+  return {
+    acceptLine: (line: string): void => {
+      if (transportState.writeError !== undefined || line.trim() === "") {
+        return;
+      }
+      const parsed = parseJsonLine(line);
+      if (!parsed.ok) {
+        void getOutput().send(jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
+        return;
+      }
+      if (Array.isArray(parsed.value)) {
+        acceptBatchArray(parsed.value);
+      } else {
+        acceptSingleMessage(parsed.value);
+      }
+    },
+    releaseIds,
+    abortAll: (error: unknown): void => {
+      for (const work of queue.splice(0, queue.length)) {
+        if (work.kind === "request") {
+          work.item.controller.abort(error);
+          work.item.onSettled?.();
+          controllers.delete(work.item.key);
+        } else {
+          work.controller.abort(error);
+          notificationControllers.delete(work.controller);
+        }
+      }
+      for (const controller of controllers.values()) {
+        controller.abort(error);
+      }
+      for (const controller of notificationControllers) {
+        controller.abort(error);
+      }
+      controllers.clear();
+      notificationControllers.clear();
+      activeIds.clear();
+      const drain = onDrainComplete;
+      onDrainComplete = undefined;
+      drain?.();
+    },
+    drain: async (): Promise<void> => {
+      if ((inFlight > 0 || queue.length > 0 || pendingDeferred > 0) && transportState.writeError === undefined) {
+        await new Promise<void>((resolve) => {
+          if ((inFlight === 0 && queue.length === 0 && pendingDeferred === 0) || transportState.writeError !== undefined) {
+            resolve();
+            return;
+          }
+          onDrainComplete = resolve;
+        });
+      }
+    },
+  };
+}
+
+type StdioLineFramer = {
+  readonly feedChunk: (chunk: Uint8Array | string) => Promise<void>;
+  readonly flushEof: () => Promise<void>;
+};
+
+function createStdioLineFramer(
+  maxBytes: number,
+  output: StdioOutputQueue,
+  onLine: (line: string) => void,
+  transportState: TransportState,
+): StdioLineFramer {
+  const encoder = new TextEncoder();
+  const fatalDecoder = new TextDecoder("utf-8", { fatal: true });
+  let lineChunks: Uint8Array[] = [];
+  let lineBytes = 0;
+  let lineInvalidUtf8 = false;
+  let pendingHighSurrogate = "";
+  let discarding = false;
+
+  const flushLine = async (): Promise<void> => {
+    const chunks = lineChunks;
+    const total = lineBytes;
+    const invalidUtf8 = lineInvalidUtf8 || pendingHighSurrogate.length > 0;
+    lineChunks = [];
+    lineBytes = 0;
+    lineInvalidUtf8 = false;
+    pendingHighSurrogate = "";
+
+    if (total === 0 && !invalidUtf8) {
+      return;
+    }
+    await output.waitForReadCapacity();
+    if (transportState.writeError !== undefined) {
+      return;
+    }
+    if (invalidUtf8) {
+      void output.send(jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
+      return;
+    }
+    let decoded: string;
+    try {
+      decoded = fatalDecoder.decode(concatChunks(chunks, total));
+    } catch {
+      void output.send(jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
+      return;
+    }
+    onLine(decoded);
+  };
+
+  const processBytes = async (bytes: Uint8Array, segmentInvalid: boolean): Promise<void> => {
+    let offset = 0;
+    while (offset < bytes.byteLength && transportState.writeError === undefined) {
+      const nl = bytes.indexOf(0x0a, offset);
+      if (nl === -1) {
+        const tail = bytes.subarray(offset);
+        if (!discarding) {
+          if (lineBytes + tail.byteLength > maxBytes) {
+            lineChunks = [];
+            lineBytes = 0;
+            lineInvalidUtf8 = false;
+            discarding = true;
+            await output.waitForReadCapacity();
+            if (transportState.writeError === undefined) {
+              void output.send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
+            }
+          } else {
+            if (segmentInvalid) {
+              lineInvalidUtf8 = true;
+            }
+            lineChunks.push(new Uint8Array(tail));
+            lineBytes += tail.byteLength;
+          }
+        }
+        break;
+      }
+
+      const segment = bytes.subarray(offset, nl);
+      offset = nl + 1;
+
+      if (discarding) {
+        discarding = false;
+        lineChunks = [];
+        lineBytes = 0;
+        lineInvalidUtf8 = false;
+        continue;
+      }
+
+      if (lineBytes + segment.byteLength > maxBytes) {
+        lineChunks = [];
+        lineBytes = 0;
+        lineInvalidUtf8 = false;
+        await output.waitForReadCapacity();
+        if (transportState.writeError === undefined) {
+          void output.send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
+        }
+        continue;
+      }
+
+      if (segmentInvalid) {
+        lineInvalidUtf8 = true;
+      }
+      if (segment.byteLength > 0) {
+        lineChunks.push(new Uint8Array(segment));
+        lineBytes += segment.byteLength;
+      }
+      await flushLine();
+    }
+  };
+
+  return {
+    feedChunk: async (rawChunk: Uint8Array | string): Promise<void> => {
+      if (typeof rawChunk === "string") {
+        let text = pendingHighSurrogate + rawChunk;
+        pendingHighSurrogate = "";
+        let trailingHighSurrogate = "";
+        if (text.length > 0) {
+          const lastCode = text.charCodeAt(text.length - 1);
+          if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+            trailingHighSurrogate = text.slice(-1);
+            text = text.slice(0, -1);
+          }
+        }
+        if (text.length > 0) {
+          if (hasLoneSurrogate(text)) {
+            const parts = text.split("\n");
+            for (let i = 0; i < parts.length && transportState.writeError === undefined; i += 1) {
+              const part = parts[i] ?? "";
+              const partInvalid = hasLoneSurrogate(part);
+              const encoded = encoder.encode(i < parts.length - 1 ? `${part}\n` : part);
+              await processBytes(encoded, partInvalid);
+            }
+          } else {
+            await processBytes(encoder.encode(text), false);
+          }
+        }
+        pendingHighSurrogate = discarding ? "" : trailingHighSurrogate;
+        return;
+      }
+
+      if (rawChunk.byteLength === 0) {
+        return;
+      }
+      if (pendingHighSurrogate.length > 0) {
+        pendingHighSurrogate = "";
+        if (!discarding) {
+          lineInvalidUtf8 = true;
+        }
+      }
+      await processBytes(rawChunk, false);
+    },
+    flushEof: async (): Promise<void> => {
+      if (!discarding) {
+        await flushLine();
+      }
+    },
+  };
+}
+
+/**
+ * Serves an {@link SmsMcpServer} over newline-delimited JSON on stdio.
+ * Stdout carries protocol frames only. Requests run concurrently up to
+ * `maxInFlight`, outgoing writes honor async backpressure with a bounded output
+ * budget, write failures terminate immediately, validated
+ * `notifications/cancelled` notifications abort matching queued or active
+ * requests, and JSON-RPC batches are rejected after negotiating protocol
+ * version `2025-06-18`.
+ */
+export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdioOptions): Promise<void> {
+  if (!isRecord(server) || typeof server.handle !== "function") {
+    throw new ConfigurationError("serveSmsMcpStdio requires a valid SmsMcpServer.");
+  }
+  if (
+    !isRecord(options) ||
+    typeof options.write !== "function" ||
+    options.input === null ||
+    options.input === undefined ||
+    typeof (options.input as unknown as Record<PropertyKey, unknown>)[Symbol.asyncIterator] !== "function"
+  ) {
+    throw new ConfigurationError("serveSmsMcpStdio requires input and write options.");
   }
 
+  const maxBytes = requireIntegerOption({
+    value: options.maxMessageBytes,
+    fallback: 1_048_576,
+    min: 1,
+    name: "maxMessageBytes",
+  });
+  const maxInFlight = requireIntegerOption({
+    value: options.maxInFlight,
+    fallback: 16,
+    min: 1,
+    name: "maxInFlight",
+  });
+  const maxQueued = requireIntegerOption({
+    value: options.maxQueued,
+    fallback: 256,
+    min: 0,
+    name: "maxQueued",
+  });
+  const maxPendingWrites = maxInFlight + maxQueued;
+
+  const transportState: TransportState = { writeError: undefined };
+  let onFatalWake: (() => void) | undefined;
+  let output!: StdioOutputQueue;
+
+  const dispatcher = createStdioDispatcher(server, () => output, maxInFlight, maxQueued, transportState);
+  const failTransport = (error: unknown): void => {
+    if (transportState.writeError !== undefined) {
+      return;
+    }
+    transportState.writeError = { value: error };
+    dispatcher.abortAll(error);
+    output.notifyCapacity();
+    const wake = onFatalWake;
+    onFatalWake = undefined;
+    wake?.();
+  };
+  output = createStdioOutputQueue(options.write, maxPendingWrites, transportState, dispatcher.releaseIds, failTransport);
+  const framer = createStdioLineFramer(maxBytes, output, dispatcher.acceptLine, transportState);
+
   const iterator = options.input[Symbol.asyncIterator]();
+  const closeIterator = (): void => {
+    if (typeof iterator.return === "function") {
+      void Promise.resolve()
+        .then(() => iterator.return?.())
+        .catch(() => {});
+    }
+  };
   let readFailure: { readonly value: unknown } | undefined;
 
   type ReadStepOutcome =
@@ -1048,55 +1380,16 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       );
     });
 
-  const flushLine = async (): Promise<void> => {
-    const chunks = lineChunks;
-    const total = lineBytes;
-    const invalidUtf8 = lineInvalidUtf8 || pendingHighSurrogate.length > 0;
-    lineChunks = [];
-    lineBytes = 0;
-    lineInvalidUtf8 = false;
-    pendingHighSurrogate = "";
-
-    if (total === 0 && !invalidUtf8) {
-      return;
-    }
-    await waitForReadCapacity();
-    if (transportState.writeError !== undefined) {
-      return;
-    }
-    if (invalidUtf8) {
-      void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
-      return;
-    }
-    let decoded: string;
-    try {
-      decoded = fatalDecoder.decode(concatChunks(chunks, total));
-    } catch {
-      void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
-      return;
-    }
-    accept(decoded);
-  };
-
   for (;;) {
-    await waitForReadCapacity();
+    await output.waitForReadCapacity();
     if (transportState.writeError !== undefined) {
-      if (typeof iterator.return === "function") {
-        void Promise.resolve()
-          .then(() => iterator.return?.())
-          .catch(() => {});
-      }
+      closeIterator();
       break;
     }
 
     const outcome = await readNext();
-
     if (outcome.kind === "fatal") {
-      if (typeof iterator.return === "function") {
-        void Promise.resolve()
-          .then(() => iterator.return?.())
-          .catch(() => {});
-      }
+      closeIterator();
       break;
     }
     if (outcome.kind === "read_error") {
@@ -1107,140 +1400,29 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       break;
     }
 
-    const rawChunk = outcome.step.value;
-    const processBytes = async (bytes: Uint8Array, segmentInvalid: boolean): Promise<void> => {
-      let offset = 0;
-      while (offset < bytes.byteLength && transportState.writeError === undefined) {
-        const nl = bytes.indexOf(0x0a, offset);
-        if (nl === -1) {
-          const tail = bytes.subarray(offset);
-          if (!discarding) {
-            if (lineBytes + tail.byteLength > maxBytes) {
-              lineChunks = [];
-              lineBytes = 0;
-              lineInvalidUtf8 = false;
-              discarding = true;
-              await waitForReadCapacity();
-              if (transportState.writeError === undefined) {
-                void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
-              }
-            } else {
-              if (segmentInvalid) {
-                lineInvalidUtf8 = true;
-              }
-              lineChunks.push(new Uint8Array(tail));
-              lineBytes += tail.byteLength;
-            }
-          }
-          break;
-        }
-
-        const segment = bytes.subarray(offset, nl);
-        offset = nl + 1;
-
-        if (discarding) {
-          discarding = false;
-          lineChunks = [];
-          lineBytes = 0;
-          lineInvalidUtf8 = false;
-          continue;
-        }
-
-        if (lineBytes + segment.byteLength > maxBytes) {
-          lineChunks = [];
-          lineBytes = 0;
-          lineInvalidUtf8 = false;
-          await waitForReadCapacity();
-          if (transportState.writeError === undefined) {
-            void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
-          }
-          continue;
-        }
-
-        if (segmentInvalid) {
-          lineInvalidUtf8 = true;
-        }
-        if (segment.byteLength > 0) {
-          lineChunks.push(new Uint8Array(segment));
-          lineBytes += segment.byteLength;
-        }
-        await flushLine();
-      }
-    };
-
-    if (typeof rawChunk === "string") {
-      let text = pendingHighSurrogate + rawChunk;
-      pendingHighSurrogate = "";
-      let trailingHighSurrogate = "";
-      if (text.length > 0) {
-        const lastCode = text.charCodeAt(text.length - 1);
-        if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-          trailingHighSurrogate = text.slice(-1);
-          text = text.slice(0, -1);
-        }
-      }
-      if (text.length > 0) {
-        if (hasLoneSurrogate(text)) {
-          const parts = text.split("\n");
-          for (let i = 0; i < parts.length && transportState.writeError === undefined; i += 1) {
-            const part = parts[i] ?? "";
-            const partInvalid = hasLoneSurrogate(part);
-            const encoded = encoder.encode(i < parts.length - 1 ? `${part}\n` : part);
-            await processBytes(encoded, partInvalid);
-          }
-        } else {
-          await processBytes(encoder.encode(text), false);
-        }
-      }
-      pendingHighSurrogate = discarding ? "" : trailingHighSurrogate;
-    } else {
-      if (rawChunk.byteLength === 0) {
-        continue;
-      }
-      if (pendingHighSurrogate.length > 0) {
-        pendingHighSurrogate = "";
-        if (!discarding) {
-          lineInvalidUtf8 = true;
-        }
-      }
-      await processBytes(rawChunk, false);
-    }
-
+    await framer.feedChunk(outcome.step.value);
     if (transportState.writeError !== undefined) {
-      if (typeof iterator.return === "function") {
-        void Promise.resolve()
-          .then(() => iterator.return?.())
-          .catch(() => {});
-      }
+      closeIterator();
       break;
     }
   }
 
   const currentWriteError = (): { readonly value: unknown } | undefined => transportState.writeError;
-
   const initialFailure = currentWriteError();
   if (initialFailure !== undefined) {
     throw initialFailure.value;
   }
 
-  if (!discarding && readFailure === undefined) {
-    await flushLine();
+  if (readFailure === undefined) {
+    await framer.flushEof();
   }
 
-  if (inFlight > 0 && currentWriteError() === undefined) {
-    await new Promise<void>((resolve) => {
-      if (inFlight === 0 || currentWriteError() !== undefined) {
-        resolve();
-        return;
-      }
-      onDrainComplete = resolve;
-    });
-  }
+  await dispatcher.drain();
   const drainFailure = currentWriteError();
   if (drainFailure !== undefined) {
     throw drainFailure.value;
   }
-  await writeChain;
+  await output.drainWrites();
   const finalFailure = currentWriteError();
   if (finalFailure !== undefined) {
     throw finalFailure.value;

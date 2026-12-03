@@ -344,6 +344,25 @@ describe("sms.sendMany", () => {
     expect(isSmsError(wrappedReal)).toBe(false);
     expect(isSmsError(new ConfigurationError("real"))).toBe(true);
 
+    // Revoked proxy thrown from inputs.length or options.concurrency still surfaces ConfigurationError.
+    const badLengthInputs = new Proxy([] as SmsSendInput[], {
+      get(target, prop, receiver) {
+        if (prop === "length") {
+          throw revokedThrow.proxy;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    await expect(sms.sendMany(badLengthInputs)).rejects.toBeInstanceOf(ConfigurationError);
+
+    const badConcurrencyOptions = Object.defineProperty({}, "concurrency", {
+      enumerable: true,
+      get() {
+        throw revokedThrow.proxy;
+      },
+    });
+    await expect(sms.sendMany([first], badConcurrencyOptions)).rejects.toBeInstanceOf(ConfigurationError);
+
     // Pre-aborted batch returns one SendAbortedError per item without invoking any input getters.
     const preAborted = new AbortController();
     preAborted.abort(new Error("already cancelled"));

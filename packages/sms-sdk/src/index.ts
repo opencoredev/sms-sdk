@@ -3,7 +3,8 @@
  *
  * Adapters live in subpaths (`@opencoredev/sms-sdk/twilio`, `/telnyx`,
  * `/plivo`, `/vonage`, `/bandwidth`, `/sinch`), webhooks in `/webhooks`, test
- * helpers in `/testing`, and segment math in `/encoding`.
+ * helpers in `/testing`, segment math in `/encoding`, and the zero-dependency
+ * MCP server in `/mcp`.
  *
  * @packageDocumentation
  */

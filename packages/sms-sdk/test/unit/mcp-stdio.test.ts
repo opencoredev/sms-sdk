@@ -928,6 +928,65 @@ describe("serveSmsMcpStdio", () => {
     expect(frames).toEqual([[{ jsonrpc: "2.0", id: 7, result: {} }]]);
   });
 
+  test("rejects JSON-RPC batch arrays on stdio after negotiating 2025-06-18 while allowing 2025-03-26", async () => {
+    // 1. Both separate chunks and same-chunk pipelined batch after 2025-06-18 initialize are rejected before dispatch.
+    const handledMethods: string[] = [];
+    const baseServer = createSmsMcpServer(createSmsClient({ adapters: [memory()] }));
+    const spyServer = {
+      handle(msg: unknown, ctx?: { readonly signal?: AbortSignal }) {
+        if (typeof msg === "object" && msg !== null && "method" in msg && typeof msg.method === "string") {
+          handledMethods.push(msg.method);
+        }
+        return baseServer.handle(msg, ctx);
+      },
+    };
+    const init20250618 = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+    });
+    const batchPing = JSON.stringify([{ jsonrpc: "2.0", id: 2, method: "ping" }]);
+    const singlePing = JSON.stringify({ jsonrpc: "2.0", id: 3, method: "ping" });
+
+    const frames0618: Array<{ id: unknown; result?: unknown; error?: { code: number; message: string } }> = [];
+    await serveSmsMcpStdio(spyServer, {
+      input: (async function* () {
+        // Pipelined in the same chunk: initialize + batch + single request.
+        yield `${init20250618}\n${batchPing}\n${singlePing}\n`;
+      })(),
+      write: (line) => {
+        frames0618.push(JSON.parse(line) as { id: unknown; result?: unknown; error?: { code: number; message: string } });
+      },
+    });
+    expect(handledMethods).toEqual(["initialize", "ping"]);
+    expect(frames0618.find((f) => f.id === 1)?.result).toMatchObject({ protocolVersion: "2025-06-18" });
+    expect(frames0618.find((f) => f.id === null)?.error).toEqual({
+      code: JSON_RPC_ERROR_CODES.invalidRequest,
+      message: "Batch requests are not supported in MCP protocol version 2025-06-18",
+    });
+    expect(frames0618.find((f) => f.id === 3)?.result).toEqual({});
+
+    // 2. Negotiating 2025-03-26 still allows legacy JSON-RPC batches.
+    const init20250326 = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 10,
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+    });
+    const frames0326: unknown[] = [];
+    await serveSmsMcpStdio(baseServer, {
+      input: (async function* () {
+        yield `${init20250326}\n${batchPing}\n`;
+      })(),
+      write: (line) => {
+        frames0326.push(JSON.parse(line));
+      },
+    });
+    expect(frames0326).toHaveLength(2);
+    expect(frames0326[1]).toEqual([{ jsonrpc: "2.0", id: 2, result: {} }]);
+  });
+
 });
 
 describe("createStdioLineWriter lifecycle", () => {

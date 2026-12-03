@@ -14,6 +14,7 @@ import {
   IdempotencyConflictError,
   IdempotencyInProgressError,
   InvalidMessageError,
+  isSmsError,
   MessageLookupError,
   PolicyRejectedError,
   sanitizeDiagnosticToken,
@@ -1149,7 +1150,7 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
       }
       length = rawLength;
     } catch (error) {
-      if (error instanceof ConfigurationError) {
+      if (isSmsError(error) && error.code === "configuration") {
         throw error;
       }
       throw new ConfigurationError("sendMany inputs must be an array.");
@@ -1164,7 +1165,7 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
       rawConcurrency = rawOptions.concurrency;
       rawSignal = rawOptions.signal;
     } catch (error) {
-      if (error instanceof ConfigurationError) {
+      if (isSmsError(error) && error.code === "configuration") {
         throw error;
       }
       throw new ConfigurationError("sendMany options must be an object.");
