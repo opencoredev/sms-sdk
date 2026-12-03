@@ -641,6 +641,31 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
     "--tolerance-sec",
   ]);
 
+  const secretFlags = new Set(["--auth-token", "--signature-secret", "--password", "--webhook-secret"]);
+  const seenSecretFlags: string[] = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    const token = rest[i];
+    if (token === undefined) {
+      break;
+    }
+    const { flag, inlineValue } = splitFlagToken(token);
+    if (secretFlags.has(flag)) {
+      if (!seenSecretFlags.includes(flag)) {
+        seenSecretFlags.push(flag);
+      }
+      if (inlineValue === undefined && !isMissingFlagValue(rest[i + 1])) {
+        i += 1;
+      }
+    } else if (valueFlags.has(flag) && inlineValue === undefined && !isMissingFlagValue(rest[i + 1])) {
+      i += 1;
+    }
+  }
+  if (seenSecretFlags.length > 0) {
+    options.io.stderr(
+      `warning: passing secrets via ${seenSecretFlags.join(", ")} can expose them in shell history and process lists; prefer environment variables.`,
+    );
+  }
+
   for (let i = 0; i < rest.length; i += 1) {
     const token = rest[i];
     if (token === undefined) {
@@ -701,15 +726,6 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
     options.io.stderr(`error: --provider must be one of ${DOCTOR_PROVIDERS.join(", ")}`);
     options.io.stderr(WEBHOOKS_USAGE);
     return 2;
-  }
-
-  const secretFlagsPassed = ["--auth-token", "--signature-secret", "--password", "--webhook-secret"].filter((flag) =>
-    values.has(flag),
-  );
-  if (secretFlagsPassed.length > 0) {
-    options.io.stderr(
-      `warning: passing secrets via ${secretFlagsPassed.join(", ")} can expose them in shell history and process lists; prefer environment variables.`,
-    );
   }
 
   const urlRaw = values.get("--url") ?? "https://example.com/webhooks/sms";

@@ -135,8 +135,8 @@ npx @opencoredev/sms-sdk send --adapter twilio --to +14155550123 --body "Your co
 | `--adapter <name>` | Yes | `twilio`, `telnyx`, `plivo`, `vonage`, `bandwidth`, or `sinch` |
 | `--to <e164>` | Yes | Recipient number in E.164 format |
 | `--body <text>` | Unless `--media` | Use `--body=...` for text starting with `--` or `-h` |
-| `--from <sender>` | Optional | Overrides the adapter's env default sender (`+E164`, `senderId:...`, `shortCode:...`, `messagingService:...`) |
-| `--media <url>` | Optional | Repeatable HTTPS media URL for MMS |
+| `--from <sender>` | Optional | Overrides the adapter's env default sender with a bare E.164 number, short code digits, or alphanumeric sender ID (use `TWILIO_MESSAGING_SERVICE_SID` or `PLIVO_POWERPACK_UUID` for Messaging Services or Powerpacks) |
+| `--media <url>` | Optional | Repeatable absolute `http` or `https` media URL for MMS |
 | `--webhook-url <url>` | Optional | Per-message status webhook URL |
 | `--validity-period <sec>` | Optional | Positive integer validity period in seconds |
 | `--vonage-auth <basic\|jwt>` | Optional | Selects Basic or JWT auth when both Vonage credential sets are in env |
@@ -154,18 +154,18 @@ Looks up a sent message's delivery status with the provider by `providerId`. Rea
 npx @opencoredev/sms-sdk lookup --adapter twilio --id SM0123456789abcdef0123456789abcdef --json
 ```
 
-Flags: `--adapter <name>` (required), `--id <providerId>` (required), `--vonage-auth <basic|jwt>`, `--json`. Exit codes: `0` when found, `1` when not found or lookup failed, `2` on invalid flags.
+Flags: `--adapter <name>` (required), `--id <providerId>` (required), `--vonage-auth <basic|jwt>`, `--json`. Exit codes: `0` when the lookup completes (including when `found` is `false`; scripts can branch on `found`), `1` on lookup error, `2` on invalid flags.
 
 ### `sms-sdk webhooks verify`
 
 Verifies a webhook request locally with `parseSmsWebhooks()` and prints the normalized events or the exact signature/payload failure reason. Pass `--body -` to read the raw request body from stdin.
 
 ```bash
-TELNYX_PUBLIC_KEY=... cat webhook.json | npx @opencoredev/sms-sdk webhooks verify \
+TELNYX_PUBLIC_KEY=... npx @opencoredev/sms-sdk webhooks verify \
   --provider telnyx \
   --header "telnyx-signature-ed25519:..." \
   --header "telnyx-timestamp:..." \
-  --body - --json
+  --body - --json < webhook.json
 ```
 
 :::caution[Set `--url` or `--public-url` for Twilio and Plivo]
@@ -187,7 +187,7 @@ Prefer environment variables for secrets; passing `--auth-token`, `--signature-s
 | `--auth-token <token>` | `TWILIO_AUTH_TOKEN`, `PLIVO_AUTH_TOKEN` | Twilio / Plivo signing secret (prefer env) |
 | `--public-key <base64>` | `TELNYX_PUBLIC_KEY` | Telnyx Ed25519 public key |
 | `--signature-secret <secret>` | `VONAGE_SIGNATURE_SECRET` | Vonage HS256 JWT secret (prefer env) |
-| `--username <user>` / `--password <pass>` | `BANDWIDTH_CALLBACK_USERNAME` / `PASSWORD`, `SINCH_WEBHOOK_USERNAME` / `PASSWORD` | Basic auth credentials for Bandwidth or Sinch (prefer env) |
+| `--username <user>` / `--password <pass>` | `BANDWIDTH_CALLBACK_USERNAME` / `BANDWIDTH_CALLBACK_PASSWORD`, `SINCH_WEBHOOK_USERNAME` / `SINCH_WEBHOOK_PASSWORD` | Basic auth credentials for Bandwidth or Sinch (prefer env) |
 | `--webhook-secret <secret>` | `SINCH_WEBHOOK_SECRET` | Sinch HMAC webhook secret (prefer env; cannot be combined with `--username`/`--password`) |
 | `--json` | — | Prints normalized events or `{ ok: false, error }` as JSON |
 

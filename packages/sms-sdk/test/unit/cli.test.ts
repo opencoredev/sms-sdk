@@ -650,17 +650,15 @@ describe("sms-sdk CLI hardening", () => {
     expect(vonageEntry?.name).toBe("vonage");
     expect(vonageEntry?.capabilities.webhookUrlOverride).toBe(true);
 
-    // Passing a webhook secret via CLI flag warns on stderr to prefer env vars.
+    // Passing a webhook secret via CLI flag warns on stderr even when usage validation fails.
     const secretFlagRes = await cli([
       "webhooks",
       "verify",
-      "--provider",
-      "twilio",
       "--auth-token",
       "inline-secret",
-      "--body",
-      "MessageSid=SM1",
     ]);
+    expect(secretFlagRes.code).toBe(2);
     expect(secretFlagRes.err).toContain("prefer environment variables");
+    expect(secretFlagRes.err).not.toContain("inline-secret");
   });
 });
