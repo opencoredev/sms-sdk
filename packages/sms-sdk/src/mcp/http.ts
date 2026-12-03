@@ -479,9 +479,6 @@ export function createSmsMcpHttpHandler(
     ): PlannedItem => {
       switch (envelope.kind) {
         case "notification":
-          if (cancelledKeys !== undefined && envelope.method === "notifications/cancelled") {
-            return { kind: "done", entry: undefined };
-          }
           return { kind: "notification", item };
         case "response":
         case "ignored":

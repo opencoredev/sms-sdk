@@ -4,6 +4,7 @@ import {
   createSmsMcpHttpHandler,
   createSmsMcpServer,
   serveSmsMcpStdio,
+  type SmsMcpServer,
 } from "../../src/mcp/index.js";
 import { memory } from "../../src/testing/index.js";
 
@@ -870,5 +871,38 @@ describe("createSmsMcpHttpHandler", () => {
       { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Duplicate request id" } },
     ]);
     expect(adapter.sent).toHaveLength(0);
+  });
+
+  test("forwards legacy batch notifications/cancelled to custom servers", async () => {
+    const received: unknown[] = [];
+    const customServer: SmsMcpServer = {
+      handle: async (payload) => {
+        received.push(payload);
+        return undefined;
+      },
+    };
+    const handler = createSmsMcpHttpHandler(customServer, {
+      authorize: () => true,
+    });
+
+    const cancelNotification = {
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId: 42 },
+    };
+    const res = await handler(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "mcp-protocol-version": "2025-03-26",
+        },
+        body: JSON.stringify([cancelNotification]),
+      }),
+    );
+
+    expect(res.status).toBe(202);
+    expect(await res.text()).toBe("");
+    expect(received).toEqual([cancelNotification]);
   });
 });

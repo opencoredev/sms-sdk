@@ -102,6 +102,8 @@ export const POST = createSmsMcpHttpHandler(server, {
 
 `authorize` must fail closed when credentials are missing or misconfigured (never fall back to an empty string) and runs before reading the request body. The example above uses `node:crypto`, `Buffer`, and `process.env`; on Cloudflare Workers, use `nodejs_compat` with a compatibility date of `2025-04-01` or later, or read `env.MCP_TOKEN` with Web Crypto (`crypto.subtle.timingSafeEqual`) on earlier dates. Unlisted `Origin` headers are rejected with `403` to block DNS rebinding; browser clients on another origin still need CORS headers in your hosting router. `maxBodyBytes` defaults to 1 MiB and `maxBatchConcurrency` bounds legacy JSON-RPC batch concurrency (default `16`, max `100`).
 
+**Cancellation over HTTP:** `createSmsMcpServer` and `createSmsMcpHttpHandler` are stateless across separate HTTP requests. To cancel an in-flight call (including a live `sms_send` paused in a hook), abort the original HTTP request (`request.signal`), which returns `499`. A separate `notifications/cancelled` POST returns `202` and is ignored by the built-in server, so it will not stop a pending billable send from another HTTP request (only matching requests in the same legacy batch are suppressed before dispatch).
+
 | Status | Meaning |
 | --- | --- |
 | `200` | JSON-RPC response (or `text/event-stream` when `Accept` prefers SSE). |
