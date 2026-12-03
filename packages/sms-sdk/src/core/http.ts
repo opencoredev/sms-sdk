@@ -125,10 +125,19 @@ export interface BoundedTextSource {
     | null;
 }
 
+/** Thrown by {@link readBoundedText} when `fatal: true` encounters invalid UTF-8 bytes. */
+export class InvalidUtf8Error extends Error {
+  constructor() {
+    super("Request body is not valid UTF-8.");
+    this.name = "InvalidUtf8Error";
+  }
+}
+
 /** Reads a response or request body as UTF-8, or returns `undefined` (and cancels the stream) once it passes `maxBytes`. */
 export async function readBoundedText(
   source: BoundedTextSource,
   maxBytes: number,
+  options?: { readonly fatal?: boolean },
 ): Promise<string | undefined> {
   const declared = Number(source.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
@@ -143,13 +152,18 @@ export async function readBoundedText(
     return "";
   }
   const reader = source.body.getReader();
-  const decoder = new TextDecoder();
+  const fatal = options?.fatal === true;
+  const decoder = new TextDecoder("utf-8", { fatal });
   let text = "";
   let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) {
-      return text + decoder.decode();
+      try {
+        return text + decoder.decode();
+      } catch {
+        throw new InvalidUtf8Error();
+      }
     }
     total += intrinsicChunkByteLength(value);
     if (total > maxBytes) {
@@ -160,7 +174,16 @@ export async function readBoundedText(
       }
       return undefined;
     }
-    text += decoder.decode(value, { stream: true });
+    try {
+      text += decoder.decode(value, { stream: true });
+    } catch {
+      try {
+        void Promise.resolve(reader.cancel?.()).catch(() => undefined);
+      } catch {
+        // Ignore cancel errors once invalid UTF-8 is rejected.
+      }
+      throw new InvalidUtf8Error();
+    }
   }
 }
 

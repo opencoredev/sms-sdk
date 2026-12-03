@@ -1,7 +1,8 @@
 import { ConfigurationError } from "../core/errors.js";
-import { isRecord, readBoundedText } from "../core/http.js";
+import { InvalidUtf8Error, isRecord, readBoundedText } from "../core/http.js";
 import {
   classifyJsonRpcEnvelope,
+  encodeJsonRpcReply,
   isSupportedMcpProtocolVersion,
   JSON_RPC_ERROR_CODES,
   jsonRpcError,
@@ -33,24 +34,10 @@ type EncodableEntry = {
   readonly fallbackId: JsonRpcId | null;
 };
 
-function safeEncodeJsonRpcObject(message: unknown, fallbackId: JsonRpcId | null): string {
-  if (isRecord(message)) {
-    try {
-      const encoded = JSON.stringify(message);
-      if (typeof encoded === "string" && encoded.startsWith("{")) {
-        return encoded;
-      }
-    } catch {
-      // Fall through to -32603.
-    }
-  }
-  return JSON.stringify(jsonRpcError(fallbackId, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
-}
-
 function jsonResponse(status: number, body: SmsMcpResponse, fallbackId: JsonRpcId | null = null): Response {
   const payload = Array.isArray(body)
-    ? `[${body.map((item) => safeEncodeJsonRpcObject(item, null)).join(",")}]`
-    : safeEncodeJsonRpcObject(body, fallbackId);
+    ? `[${body.map((item) => encodeJsonRpcReply(item, null)).join(",")}]`
+    : encodeJsonRpcReply(body, fallbackId);
   return new Response(payload, {
     status,
     headers: {
@@ -62,8 +49,8 @@ function jsonResponse(status: number, body: SmsMcpResponse, fallbackId: JsonRpcI
 
 function jsonEntriesResponse(status: number, entries: readonly EncodableEntry[], isBatch: boolean): Response {
   const payload = isBatch
-    ? `[${entries.map((entry) => safeEncodeJsonRpcObject(entry.response, entry.fallbackId)).join(",")}]`
-    : safeEncodeJsonRpcObject(entries[0]?.response, entries[0]?.fallbackId ?? null);
+    ? `[${entries.map((entry) => encodeJsonRpcReply(entry.response, entry.fallbackId)).join(",")}]`
+    : encodeJsonRpcReply(entries[0]?.response, entries[0]?.fallbackId ?? null);
   return new Response(payload, {
     status,
     headers: {
@@ -75,7 +62,7 @@ function jsonEntriesResponse(status: number, entries: readonly EncodableEntry[],
 
 function sseEntriesResponse(entries: readonly EncodableEntry[]): Response {
   const events = entries
-    .map((entry) => `event: message\ndata: ${safeEncodeJsonRpcObject(entry.response, entry.fallbackId)}\n\n`)
+    .map((entry) => `event: message\ndata: ${encodeJsonRpcReply(entry.response, entry.fallbackId)}\n\n`)
     .join("");
   return new Response(events, {
     status: 200,
@@ -385,8 +372,11 @@ export function createSmsMcpHttpHandler(
       if (request.bodyUsed) {
         return jsonResponse(400, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Request body could not be read"));
       }
-      text = await readBoundedText(request, maxBodyBytes);
-    } catch {
+      text = await readBoundedText(request, maxBodyBytes, { fatal: true });
+    } catch (error) {
+      if (error instanceof InvalidUtf8Error) {
+        return jsonResponse(400, jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
+      }
       return jsonResponse(400, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Request body could not be read"));
     }
     if (text === undefined) {

@@ -1274,4 +1274,147 @@ describe("MCP round-2 hardening regressions", () => {
     releaseWrite();
     expect(await op).toBe(ioErr);
   });
+
+  test("rejects invalid UTF-8 in HTTP and stdio without altering text, preserves valid U+FFFD, and validates custom reply envelopes", async () => {
+    const reqJson = (body: string) =>
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "tools/call",
+        id: 1,
+        params: { name: "sms_send", arguments: { to: "+14155550123", body, confirmSend: true } },
+      })}\n`;
+
+    const invalid = new TextEncoder().encode(reqJson("hello x"));
+    const xIdx = new TextDecoder().decode(invalid).indexOf("hello x") + 6;
+    invalid[xIdx] = 0xff;
+    const valid = new TextEncoder().encode(reqJson("hello \uFFFD"));
+    const ping = new TextEncoder().encode('{"jsonrpc":"2.0","method":"ping","id":2}\n');
+
+    // Invalid UTF-8 rejected in HTTP (400 -32700) and stdio (-32700, subsequent ping succeeds), 0 sends.
+    const badHttpAdapter = memory({ from: "+15005550006" });
+    const badHttp = createSmsMcpHttpHandler(
+      createSmsMcpServer(createSmsClient({ adapters: [badHttpAdapter] }), { allowLiveSend: true }),
+      { authorize: () => true },
+    );
+    const badHttpRes = await badHttp(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: invalid,
+      }),
+    );
+    expect(badHttpRes.status).toBe(400);
+    expect(await badHttpRes.json()).toMatchObject({ error: { code: JSON_RPC_ERROR_CODES.parseError } });
+    expect(badHttpAdapter.sent).toHaveLength(0);
+
+    const badStdioAdapter = memory({ from: "+15005550006" });
+    const badStdioFrames: Array<{ id: unknown; error?: { code: number } }> = [];
+    await serveSmsMcpStdio(
+      createSmsMcpServer(createSmsClient({ adapters: [badStdioAdapter] }), { allowLiveSend: true }),
+      {
+        input: (async function* () {
+          const split = xIdx + 1;
+          yield invalid.subarray(0, split);
+          const merged = new Uint8Array(invalid.byteLength - split + ping.byteLength);
+          merged.set(invalid.subarray(split), 0);
+          merged.set(ping, invalid.byteLength - split);
+          yield merged;
+        })(),
+        write: (line) => {
+          badStdioFrames.push(JSON.parse(line) as { id: unknown; error?: { code: number } });
+        },
+      },
+    );
+    expect(badStdioAdapter.sent).toHaveLength(0);
+    expect(badStdioFrames.some((f) => f.error?.code === JSON_RPC_ERROR_CODES.parseError)).toBe(true);
+    expect(badStdioFrames.some((f) => f.id === 2)).toBe(true);
+
+    // Valid UTF-8 containing U+FFFD split across chunks succeeds in both transports.
+    const goodAdapter = memory({ from: "+15005550006" });
+    const goodServer = createSmsMcpServer(createSmsClient({ adapters: [goodAdapter] }), { allowLiveSend: true });
+    const goodRes = await createSmsMcpHttpHandler(goodServer, { authorize: () => true })(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: valid,
+      }),
+    );
+    expect(goodRes.status).toBe(200);
+    expect(goodAdapter.sent[0]?.message.body).toBe("hello \uFFFD");
+
+    const goodStdioAdapter = memory({ from: "+15005550006" });
+    const goodStdioFrames: unknown[] = [];
+    await serveSmsMcpStdio(
+      createSmsMcpServer(createSmsClient({ adapters: [goodStdioAdapter] }), { allowLiveSend: true }),
+      {
+        input: (async function* () {
+          const at = new TextDecoder().decode(valid).indexOf("hello ") + 7;
+          yield valid.subarray(0, at);
+          yield valid.subarray(at);
+        })(),
+        write: (line) => {
+          goodStdioFrames.push(JSON.parse(line));
+        },
+      },
+    );
+    expect(goodStdioAdapter.sent[0]?.message.body).toBe("hello \uFFFD");
+    expect(goodStdioFrames).toHaveLength(1);
+
+    // Malformed / mismatched-ID custom replies convert to -32603 for each affected ID in stdio, HTTP JSON, and HTTP SSE.
+    const batch = [1, 2, 3, 4].map((id) => ({ jsonrpc: "2.0", id, method: "ping" }));
+    const customServer = {
+      async handle(msg: unknown) {
+        const id = (msg as { id: number }).id;
+        if (id === 2) return { result: {} };
+        if (id === 3) return { jsonrpc: "2.0", id: 1, result: {} };
+        if (id === 4) {
+          return {
+            jsonrpc: "2.0",
+            id: 4,
+            result: {},
+            toJSON() {
+              return { jsonrpc: "2.0", id: 4 };
+            },
+          };
+        }
+        return { jsonrpc: "2.0", id, result: {} };
+      },
+    };
+    const expected = [
+      { jsonrpc: "2.0", id: 1, result: {} },
+      { jsonrpc: "2.0", id: 2, error: { code: -32603, message: "Internal error" } },
+      { jsonrpc: "2.0", id: 3, error: { code: -32603, message: "Internal error" } },
+      { jsonrpc: "2.0", id: 4, error: { code: -32603, message: "Internal error" } },
+    ];
+    const stdioOut: unknown[] = [];
+    await serveSmsMcpStdio(customServer, {
+      input: (async function* () {
+        yield `${JSON.stringify(batch)}\n`;
+      })(),
+      write: (line) => {
+        stdioOut.push(...(JSON.parse(line) as unknown[]));
+      },
+    });
+    expect(stdioOut).toEqual(expected);
+
+    const customHttp = createSmsMcpHttpHandler(customServer, { authorize: () => true });
+    for (const accept of ["application/json", "text/event-stream"]) {
+      const res = await customHttp(
+        new Request("https://mcp.example.com", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept, "mcp-protocol-version": "2025-03-26" },
+          body: JSON.stringify(batch),
+        }),
+      );
+      const text = await res.text();
+      const parsed =
+        accept === "application/json"
+          ? (JSON.parse(text) as unknown[])
+          : text
+              .split("\n")
+              .filter((line) => line.startsWith("data: "))
+              .map((line) => JSON.parse(line.slice(6)) as unknown);
+      expect(parsed).toEqual(expected);
+    }
+  });
 });

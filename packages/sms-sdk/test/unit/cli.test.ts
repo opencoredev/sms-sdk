@@ -513,4 +513,52 @@ describe("sms-sdk CLI hardening", () => {
       });
     }
   });
+
+  test("honors explicit Sinch Basic webhook flags over SINCH_WEBHOOK_SECRET env and rejects conflicting explicit auth modes", async () => {
+    const body = JSON.stringify({
+      type: "recipient_delivery_report_sms",
+      batch_id: "batch-1",
+      recipient: "14155550123",
+      status: "Delivered",
+      code: 0,
+    });
+    const ok = await cli(
+      [
+        "webhooks",
+        "verify",
+        "--provider",
+        "sinch",
+        "--username",
+        "u1",
+        "--password",
+        "p1",
+        "--header",
+        "content-type:application/json",
+        "--header",
+        `authorization:Basic ${btoa("u1:p1")}`,
+        "--body",
+        body,
+        "--json",
+      ],
+      { env: { SINCH_WEBHOOK_SECRET: "env-hmac-secret" } },
+    );
+    expect(ok.code).toBe(0);
+    expect(JSON.parse(ok.out)).toMatchObject({ ok: true, count: 1 });
+
+    const conflict = await cli([
+      "webhooks",
+      "verify",
+      "--provider",
+      "sinch",
+      "--username",
+      "u1",
+      "--password",
+      "p1",
+      "--webhook-secret",
+      "sec",
+      "--body",
+      body,
+    ]);
+    expect(conflict.code).toBe(2);
+  });
 });

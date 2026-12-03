@@ -2,6 +2,7 @@ import { ConfigurationError } from "../core/errors.js";
 import { isRecord } from "../core/http.js";
 import {
   classifyJsonRpcEnvelope,
+  encodeJsonRpcReply,
   JSON_RPC_ERROR_CODES,
   jsonRpcError,
   requireIntegerOption,
@@ -96,12 +97,14 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
   const maxPendingWrites = maxInFlight + maxQueued;
 
   const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
+  const fatalDecoder = new TextDecoder("utf-8", { fatal: true });
   const activeIds = new Set<string>();
   const controllers = new Map<string, AbortController>();
   const queue: Work[] = [];
   const pending = new Set<Promise<void>>();
-  let buffer = "";
+  let lineChunks: Uint8Array[] = [];
+  let lineBytes = 0;
+  let lineInvalidUtf8 = false;
   let discarding = false;
   let writeChain: Promise<void> = Promise.resolve();
   let pendingWrites = 0;
@@ -180,8 +183,35 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     drain?.();
   };
 
-  const tooLarge = (text: string): boolean =>
-    text.length > maxBytes || (text.length * 3 > maxBytes && encoder.encode(text).byteLength > maxBytes);
+  const concatChunks = (chunks: readonly Uint8Array[], totalBytes: number): Uint8Array => {
+    if (chunks.length === 1 && chunks[0] !== undefined) {
+      return chunks[0];
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const part of chunks) {
+      merged.set(part, offset);
+      offset += part.byteLength;
+    }
+    return merged;
+  };
+
+  const hasLoneSurrogate = (text: string): boolean => {
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          i += 1;
+        } else {
+          return true;
+        }
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const releaseIds = (keys: readonly string[]): void => {
     for (const key of keys) {
@@ -189,24 +219,12 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     }
   };
 
-  const encodeJsonRpcObject = (id: JsonRpcId | null, response: Record<string, unknown>): string => {
-    try {
-      const encoded = JSON.stringify(response);
-      if (typeof encoded === "string" && encoded.startsWith("{")) {
-        return encoded;
-      }
-    } catch {
-      // Fall through to -32603.
-    }
-    return JSON.stringify(jsonRpcError(id, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
-  };
-
   const serializeSingleFrame = (id: JsonRpcId, response: Record<string, unknown>): string =>
-    `${encodeJsonRpcObject(id, response)}\n`;
+    `${encodeJsonRpcReply(response, id)}\n`;
 
   const serializeBatchFrame = (
     entries: readonly { readonly response: Record<string, unknown>; readonly fallbackId: JsonRpcId | null }[],
-  ): string => `[${entries.map((entry) => encodeJsonRpcObject(entry.fallbackId, entry.response)).join(",")}]\n`;
+  ): string => `[${entries.map((entry) => encodeJsonRpcReply(entry.response, entry.fallbackId)).join(",")}]\n`;
 
   const enqueueWrite = (serialize: () => string, ownedKeys: readonly string[] = []): Promise<void> => {
     const runWithSlot = (): Promise<void> => {
@@ -364,10 +382,6 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
 
   function accept(line: string): void {
     if (transportState.writeError !== undefined || line.trim() === "") {
-      return;
-    }
-    if (tooLarge(line)) {
-      void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
       return;
     }
     const parsed = parseJsonLine(line);
@@ -568,6 +582,35 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       );
     });
 
+  const flushLine = async (): Promise<void> => {
+    const chunks = lineChunks;
+    const total = lineBytes;
+    const invalidUtf8 = lineInvalidUtf8;
+    lineChunks = [];
+    lineBytes = 0;
+    lineInvalidUtf8 = false;
+
+    if (total === 0 && !invalidUtf8) {
+      return;
+    }
+    await waitForReadCapacity();
+    if (transportState.writeError !== undefined) {
+      return;
+    }
+    if (invalidUtf8) {
+      void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
+      return;
+    }
+    let decoded: string;
+    try {
+      decoded = fatalDecoder.decode(concatChunks(chunks, total));
+    } catch {
+      void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
+      return;
+    }
+    accept(decoded);
+  };
+
   for (;;) {
     await waitForReadCapacity();
     if (transportState.writeError !== undefined) {
@@ -597,23 +640,83 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       break;
     }
 
-    const chunk = outcome.step.value;
-    buffer += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
-    let newline = buffer.indexOf("\n");
-    while (newline !== -1) {
-      const line = buffer.slice(0, newline);
-      buffer = buffer.slice(newline + 1);
-      if (discarding) {
-        discarding = false;
-      } else {
-        await waitForReadCapacity();
-        if (transportState.writeError !== undefined) {
+    const rawChunk = outcome.step.value;
+    const processBytes = async (bytes: Uint8Array, segmentInvalid: boolean): Promise<void> => {
+      let offset = 0;
+      while (offset < bytes.byteLength && transportState.writeError === undefined) {
+        const nl = bytes.indexOf(0x0a, offset);
+        if (nl === -1) {
+          const tail = bytes.subarray(offset);
+          if (!discarding) {
+            if (lineBytes + tail.byteLength > maxBytes) {
+              lineChunks = [];
+              lineBytes = 0;
+              lineInvalidUtf8 = false;
+              discarding = true;
+              await waitForReadCapacity();
+              if (transportState.writeError === undefined) {
+                void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
+              }
+            } else {
+              if (segmentInvalid) {
+                lineInvalidUtf8 = true;
+              }
+              lineChunks.push(tail);
+              lineBytes += tail.byteLength;
+            }
+          }
           break;
         }
-        accept(line);
+
+        const segment = bytes.subarray(offset, nl);
+        offset = nl + 1;
+
+        if (discarding) {
+          discarding = false;
+          lineChunks = [];
+          lineBytes = 0;
+          lineInvalidUtf8 = false;
+          continue;
+        }
+
+        if (lineBytes + segment.byteLength > maxBytes) {
+          lineChunks = [];
+          lineBytes = 0;
+          lineInvalidUtf8 = false;
+          await waitForReadCapacity();
+          if (transportState.writeError === undefined) {
+            void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
+          }
+          continue;
+        }
+
+        if (segmentInvalid) {
+          lineInvalidUtf8 = true;
+        }
+        if (segment.byteLength > 0) {
+          lineChunks.push(segment);
+          lineBytes += segment.byteLength;
+        }
+        await flushLine();
       }
-      newline = buffer.indexOf("\n");
+    };
+
+    if (typeof rawChunk === "string") {
+      if (hasLoneSurrogate(rawChunk)) {
+        const parts = rawChunk.split("\n");
+        for (let i = 0; i < parts.length && transportState.writeError === undefined; i += 1) {
+          const part = parts[i] ?? "";
+          const partInvalid = hasLoneSurrogate(part);
+          const encoded = encoder.encode(i < parts.length - 1 ? `${part}\n` : part);
+          await processBytes(encoded, partInvalid);
+        }
+      } else {
+        await processBytes(encoder.encode(rawChunk), false);
+      }
+    } else {
+      await processBytes(rawChunk, false);
     }
+
     if (transportState.writeError !== undefined) {
       if (typeof iterator.return === "function") {
         void Promise.resolve()
@@ -621,16 +724,6 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
           .catch(() => {});
       }
       break;
-    }
-    if (tooLarge(buffer)) {
-      if (!discarding) {
-        await waitForReadCapacity();
-        if (transportState.writeError === undefined) {
-          void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
-        }
-      }
-      buffer = "";
-      discarding = true;
     }
   }
 
@@ -641,12 +734,8 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     throw initialFailure.value;
   }
 
-  buffer += decoder.decode();
   if (!discarding && readFailure === undefined) {
-    await waitForReadCapacity();
-    if (currentWriteError() === undefined) {
-      accept(buffer);
-    }
+    await flushLine();
   }
 
   if (pending.size > 0 && currentWriteError() === undefined) {

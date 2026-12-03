@@ -234,6 +234,62 @@ export function jsonRpcError(id: JsonRpcId | null, code: number, message: string
   return { jsonrpc: "2.0", id, error: { code, message } };
 }
 
+function isValidWireReply(wire: unknown, expectedId: JsonRpcId | null): boolean {
+  if (!isPlainObject(wire)) {
+    return false;
+  }
+  if (ownProperty(wire, "jsonrpc") !== "2.0") {
+    return false;
+  }
+  if (Object.hasOwn(wire, "method")) {
+    return false;
+  }
+  if (!Object.hasOwn(wire, "id") || wire["id"] !== expectedId) {
+    return false;
+  }
+  const hasResult = Object.hasOwn(wire, "result");
+  const hasError = Object.hasOwn(wire, "error");
+  if (hasResult === hasError) {
+    return false;
+  }
+  if (hasError) {
+    const err = wire["error"];
+    if (
+      !isPlainObject(err) ||
+      !Object.hasOwn(err, "code") ||
+      typeof err["code"] !== "number" ||
+      !Number.isSafeInteger(err["code"]) ||
+      !Object.hasOwn(err, "message") ||
+      typeof err["message"] !== "string"
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Serializes one JSON-RPC 2.0 reply at most once and verifies the wire envelope
+ * and `expectedId`. Falls back to `-32603 Internal error` for `expectedId` on
+ * any serialization or shape fault.
+ */
+export function encodeJsonRpcReply(response: unknown, expectedId: JsonRpcId | null): string {
+  if (isRecord(response)) {
+    try {
+      const encoded = JSON.stringify(response);
+      if (typeof encoded === "string" && encoded.startsWith("{")) {
+        const wire: unknown = JSON.parse(encoded);
+        if (isValidWireReply(wire, expectedId)) {
+          return encoded;
+        }
+      }
+    } catch {
+      // Fall through to -32603.
+    }
+  }
+  return JSON.stringify(jsonRpcError(expectedId, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
+}
+
 /** Validates an integer transport option at server or transport creation time. */
 export function requireIntegerOption(input: {
   readonly value: number | undefined;

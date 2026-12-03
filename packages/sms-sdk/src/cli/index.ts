@@ -843,18 +843,48 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
       };
       break;
     case "sinch": {
-      const secret = values.get("--webhook-secret") ?? envValue("SINCH_WEBHOOK_SECRET");
-      const username = values.get("--username") ?? envValue("SINCH_WEBHOOK_USERNAME");
-      const password = values.get("--password") ?? envValue("SINCH_WEBHOOK_PASSWORD");
-      parseOptions = {
-        provider: "sinch",
-        request,
-        credentials:
-          secret.length > 0
-            ? { kind: "hmac", webhookSecret: secret }
-            : { kind: "basic", username, password },
-        ...(toleranceSec === undefined ? {} : { toleranceSec }),
-      };
+      const explicitSecret = values.get("--webhook-secret");
+      const explicitUsername = values.get("--username");
+      const explicitPassword = values.get("--password");
+      const hasExplicitBasic = explicitUsername !== undefined || explicitPassword !== undefined;
+      if (explicitSecret !== undefined && hasExplicitBasic) {
+        options.io.stderr("error: pass either --webhook-secret or --username/--password for sinch, not both");
+        return 2;
+      }
+      if (explicitSecret !== undefined) {
+        parseOptions = {
+          provider: "sinch",
+          request,
+          credentials: { kind: "hmac", webhookSecret: explicitSecret },
+          ...(toleranceSec === undefined ? {} : { toleranceSec }),
+        };
+      } else if (hasExplicitBasic) {
+        parseOptions = {
+          provider: "sinch",
+          request,
+          credentials: {
+            kind: "basic",
+            username: explicitUsername ?? envValue("SINCH_WEBHOOK_USERNAME"),
+            password: explicitPassword ?? envValue("SINCH_WEBHOOK_PASSWORD"),
+          },
+          ...(toleranceSec === undefined ? {} : { toleranceSec }),
+        };
+      } else {
+        const envSecret = envValue("SINCH_WEBHOOK_SECRET");
+        parseOptions = {
+          provider: "sinch",
+          request,
+          credentials:
+            envSecret.length > 0
+              ? { kind: "hmac", webhookSecret: envSecret }
+              : {
+                  kind: "basic",
+                  username: envValue("SINCH_WEBHOOK_USERNAME"),
+                  password: envValue("SINCH_WEBHOOK_PASSWORD"),
+                },
+          ...(toleranceSec === undefined ? {} : { toleranceSec }),
+        };
+      }
       break;
     }
     default: {
