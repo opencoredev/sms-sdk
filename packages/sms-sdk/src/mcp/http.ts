@@ -28,6 +28,11 @@ export type SmsMcpHttpOptions = {
   readonly maxBodyBytes?: number;
 };
 
+type EncodableEntry = {
+  readonly response: unknown;
+  readonly fallbackId: JsonRpcId | null;
+};
+
 function safeEncodeJsonRpcObject(message: unknown, fallbackId: JsonRpcId | null): string {
   if (isRecord(message)) {
     try {
@@ -39,20 +44,7 @@ function safeEncodeJsonRpcObject(message: unknown, fallbackId: JsonRpcId | null)
       // Fall through to -32603.
     }
   }
-  let safeId: JsonRpcId | null = fallbackId;
-  if (isRecord(message)) {
-    try {
-      if (Object.hasOwn(message, "id")) {
-        const rawId = message["id"];
-        if (typeof rawId === "string" || (typeof rawId === "number" && Number.isSafeInteger(rawId))) {
-          safeId = rawId;
-        }
-      }
-    } catch {
-      // Keep fallbackId.
-    }
-  }
-  return JSON.stringify(jsonRpcError(safeId, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
+  return JSON.stringify(jsonRpcError(fallbackId, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
 }
 
 function jsonResponse(status: number, body: SmsMcpResponse, fallbackId: JsonRpcId | null = null): Response {
@@ -68,11 +60,22 @@ function jsonResponse(status: number, body: SmsMcpResponse, fallbackId: JsonRpcI
   });
 }
 
-function sseResponse(body: SmsMcpResponse, fallbackId: JsonRpcId | null = null): Response {
-  const messages: readonly unknown[] = Array.isArray(body) ? body : [body];
-  const itemFallback = Array.isArray(body) ? null : fallbackId;
-  const events = messages
-    .map((message) => `event: message\ndata: ${safeEncodeJsonRpcObject(message, itemFallback)}\n\n`)
+function jsonEntriesResponse(status: number, entries: readonly EncodableEntry[], isBatch: boolean): Response {
+  const payload = isBatch
+    ? `[${entries.map((entry) => safeEncodeJsonRpcObject(entry.response, entry.fallbackId)).join(",")}]`
+    : safeEncodeJsonRpcObject(entries[0]?.response, entries[0]?.fallbackId ?? null);
+  return new Response(payload, {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+    },
+  });
+}
+
+function sseEntriesResponse(entries: readonly EncodableEntry[]): Response {
+  const events = entries
+    .map((entry) => `event: message\ndata: ${safeEncodeJsonRpcObject(entry.response, entry.fallbackId)}\n\n`)
     .join("");
   return new Response(events, {
     status: 200,
@@ -81,26 +84,6 @@ function sseResponse(body: SmsMcpResponse, fallbackId: JsonRpcId | null = null):
       "cache-control": "no-store",
     },
   });
-}
-
-function internalErrorForIncoming(message: unknown): SmsMcpResponse {
-  if (Array.isArray(message)) {
-    const errors: Record<string, unknown>[] = [];
-    for (const item of message) {
-      const envelope = classifyJsonRpcEnvelope(item);
-      if (envelope.kind === "request") {
-        errors.push(jsonRpcError(envelope.id, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
-      } else if (envelope.kind === "invalid") {
-        errors.push(jsonRpcError(envelope.id, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
-      }
-    }
-    return errors.length > 0
-      ? errors
-      : jsonRpcError(null, JSON_RPC_ERROR_CODES.internalError, "Internal error");
-  }
-  const envelope = classifyJsonRpcEnvelope(message);
-  const id = envelope.kind === "request" || envelope.kind === "invalid" ? envelope.id : null;
-  return jsonRpcError(id, JSON_RPC_ERROR_CODES.internalError, "Internal error");
 }
 
 function parseMediaTypeEssence(header: string | null): string {
@@ -428,25 +411,98 @@ export function createSmsMcpHttpHandler(
       );
     }
 
-    const singleFallbackId: JsonRpcId | null = (() => {
-      if (Array.isArray(message)) return null;
-      const envelope = classifyJsonRpcEnvelope(message);
-      return envelope.kind === "request" || envelope.kind === "invalid" ? envelope.id : null;
-    })();
+    const dispatchSingle = async (
+      item: unknown,
+      seenIds?: Set<string>,
+    ): Promise<EncodableEntry | undefined> => {
+      if (Array.isArray(item)) {
+        return {
+          response: jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request"),
+          fallbackId: null,
+        };
+      }
+      const envelope = classifyJsonRpcEnvelope(item);
+      switch (envelope.kind) {
+        case "notification": {
+          try {
+            await server.handle(item, { signal: request.signal });
+          } catch {
+            // Notifications never produce a JSON-RPC reply even when a custom handler throws.
+          }
+          return undefined;
+        }
+        case "response":
+          return undefined;
+        case "invalid": {
+          let replyId: JsonRpcId | null = envelope.id;
+          if (replyId !== null && seenIds !== undefined) {
+            const key = JSON.stringify(replyId);
+            if (seenIds.has(key)) {
+              replyId = null;
+            } else {
+              seenIds.add(key);
+            }
+          }
+          return {
+            response: jsonRpcError(replyId, envelope.code, envelope.message),
+            fallbackId: replyId,
+          };
+        }
+        case "request": {
+          if (seenIds !== undefined) {
+            const key = JSON.stringify(envelope.id);
+            if (seenIds.has(key)) {
+              return {
+                response: jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id"),
+                fallbackId: null,
+              };
+            }
+            seenIds.add(key);
+          }
+          try {
+            const reply = await server.handle(item, { signal: request.signal });
+            if (!isRecord(reply)) {
+              return {
+                response: jsonRpcError(envelope.id, JSON_RPC_ERROR_CODES.internalError, "Internal error"),
+                fallbackId: envelope.id,
+              };
+            }
+            return { response: reply, fallbackId: envelope.id };
+          } catch {
+            return {
+              response: jsonRpcError(envelope.id, JSON_RPC_ERROR_CODES.internalError, "Internal error"),
+              fallbackId: envelope.id,
+            };
+          }
+        }
+        default: {
+          const _exhaustive: never = envelope;
+          return _exhaustive;
+        }
+      }
+    };
 
-    let response: SmsMcpResponse | undefined;
-    try {
-      response = await server.handle(message, { signal: request.signal });
-    } catch {
-      const fallback = internalErrorForIncoming(message);
-      return format === "sse" ? sseResponse(fallback, singleFallbackId) : jsonResponse(200, fallback, singleFallbackId);
+    if (Array.isArray(message)) {
+      if (message.length === 0) {
+        const entry: EncodableEntry = {
+          response: jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request"),
+          fallbackId: null,
+        };
+        return format === "sse" ? sseEntriesResponse([entry]) : jsonEntriesResponse(200, [entry], false);
+      }
+      const seenIds = new Set<string>();
+      const settled = await Promise.all(message.map((item) => dispatchSingle(item, seenIds)));
+      const answered = settled.filter((entry): entry is EncodableEntry => entry !== undefined);
+      if (answered.length === 0) {
+        return new Response(null, { status: 202 });
+      }
+      return format === "sse" ? sseEntriesResponse(answered) : jsonEntriesResponse(200, answered, true);
     }
-    if (response === undefined) {
+
+    const entry = await dispatchSingle(message);
+    if (entry === undefined) {
       return new Response(null, { status: 202 });
     }
-
-    return format === "sse"
-      ? sseResponse(response, singleFallbackId)
-      : jsonResponse(200, response, singleFallbackId);
+    return format === "sse" ? sseEntriesResponse([entry]) : jsonEntriesResponse(200, [entry], false);
   };
 }

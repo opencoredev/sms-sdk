@@ -280,9 +280,13 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         return undefined;
       }
       const response = await server.handle(item.message, { signal: item.controller.signal });
-      return item.controller.signal.aborted || transportState.writeError !== undefined || !isRecord(response)
-        ? undefined
-        : response;
+      if (item.controller.signal.aborted || transportState.writeError !== undefined) {
+        return undefined;
+      }
+      if (!isRecord(response)) {
+        return jsonRpcError(item.id, JSON_RPC_ERROR_CODES.internalError, "Internal error");
+      }
+      return response;
     } catch {
       if (item.controller.signal.aborted || transportState.writeError !== undefined) {
         return undefined;
@@ -544,25 +548,23 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         return;
       }
       let settled = false;
-      onFatalWake = () => {
+      const settle = (outcome: ReadStepOutcome): void => {
         if (settled) return;
         settled = true;
         onFatalWake = undefined;
-        resolve({ kind: "fatal" });
+        resolve(outcome);
       };
-      void iterator.next().then(
-        (step) => {
-          if (settled) return;
-          settled = true;
-          onFatalWake = undefined;
-          resolve({ kind: "step", step });
-        },
-        (error: unknown) => {
-          if (settled) return;
-          settled = true;
-          onFatalWake = undefined;
-          resolve({ kind: "read_error", error });
-        },
+      onFatalWake = () => settle({ kind: "fatal" });
+      let nextPromise: Promise<IteratorResult<Uint8Array | string>>;
+      try {
+        nextPromise = Promise.resolve(iterator.next());
+      } catch (error) {
+        settle({ kind: "read_error", error });
+        return;
+      }
+      void nextPromise.then(
+        (step) => settle({ kind: "step", step }),
+        (error: unknown) => settle({ kind: "read_error", error }),
       );
     });
 

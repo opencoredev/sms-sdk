@@ -1107,4 +1107,171 @@ describe("MCP round-2 hardening regressions", () => {
       }
     }
   });
+
+  test("enforces envelope-driven replies, HTTP per-item batch fault/encoding isolation, and stdio sync iterator drain", async () => {
+    // 1. Stdio converts invalid raw handler responses (undefined or array) to -32603 for live requests.
+    const invalidRawFrames: unknown[] = [];
+    await serveSmsMcpStdio(
+      {
+        async handle(msg) {
+          const id = (msg as { id: number }).id;
+          if (id === 1 || id === 4) return undefined;
+          if (id === 2 || id === 5) return [{ jsonrpc: "2.0", id, result: {} }];
+          return { jsonrpc: "2.0", id, result: {} };
+        },
+      },
+      {
+        input: (async function* () {
+          yield '{"jsonrpc":"2.0","id":1,"method":"ping"}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n';
+          yield '[{"jsonrpc":"2.0","id":3,"method":"ping"},{"jsonrpc":"2.0","id":4,"method":"ping"},{"jsonrpc":"2.0","id":5,"method":"ping"}]\n';
+        })(),
+        write: (line) => {
+          invalidRawFrames.push(JSON.parse(line));
+        },
+      },
+    );
+    expect(invalidRawFrames).toEqual([
+      { jsonrpc: "2.0", id: 1, error: { code: -32603, message: "Internal error" } },
+      { jsonrpc: "2.0", id: 2, error: { code: -32603, message: "Internal error" } },
+      [
+        { jsonrpc: "2.0", id: 3, result: {} },
+        { jsonrpc: "2.0", id: 4, error: { code: -32603, message: "Internal error" } },
+        { jsonrpc: "2.0", id: 5, error: { code: -32603, message: "Internal error" } },
+      ],
+    ]);
+
+    // 2. HTTP: live request returning undefined gets -32603; throwing notification (single or batch) gets 202.
+    const undefHttp = createSmsMcpHttpHandler(
+      {
+        async handle() {
+          return undefined;
+        },
+      },
+      { authorize: () => true },
+    );
+    const undefRes = await undefHttp(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      }),
+    );
+    expect(undefRes.status).toBe(200);
+    expect(await undefRes.json()).toEqual({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "Internal error" } });
+
+    const throwNotifHttp = createSmsMcpHttpHandler(
+      {
+        async handle() {
+          throw new Error("boom");
+        },
+      },
+      { authorize: () => true },
+    );
+    for (const payload of [
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      [{ jsonrpc: "2.0", method: "notifications/initialized" }],
+    ]) {
+      const res = await throwNotifHttp(
+        new Request("https://mcp.example.com", {
+          method: "POST",
+          headers: { "content-type": "application/json", "mcp-protocol-version": "2025-03-26" },
+          body: JSON.stringify(payload),
+        }),
+      );
+      expect(res.status).toBe(202);
+      expect(await res.text()).toBe("");
+    }
+
+    // 3. HTTP legacy batch dispatches per-item with fault isolation and preserves classified ID on toJSON failure.
+    const dispatchedIds: number[] = [];
+    const batchHttp = createSmsMcpHttpHandler(
+      {
+        async handle(msg) {
+          const id = (msg as { id: number }).id;
+          dispatchedIds.push(id);
+          if (id === 2) throw new Error("item 2 boom");
+          if (id === 3) {
+            return {
+              toJSON() {
+                return { jsonrpc: "2.0", id: 3, result: { value: 1n } };
+              },
+            };
+          }
+          return { jsonrpc: "2.0", id, result: {} };
+        },
+      },
+      { authorize: () => true },
+    );
+    for (const accept of ["application/json", "text/event-stream"]) {
+      const res = await batchHttp(
+        new Request("https://mcp.example.com", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept, "mcp-protocol-version": "2025-03-26" },
+          body: JSON.stringify([
+            { jsonrpc: "2.0", id: 1, method: "ping" },
+            { jsonrpc: "2.0", id: 2, method: "ping" },
+            { jsonrpc: "2.0", id: 3, method: "ping" },
+          ]),
+        }),
+      );
+      const body = await res.text();
+      const parsed =
+        accept === "application/json"
+          ? (JSON.parse(body) as unknown[])
+          : body
+              .split("\n")
+              .filter((line) => line.startsWith("data: "))
+              .map((line) => JSON.parse(line.slice(6)) as unknown);
+      expect(parsed).toEqual([
+        { jsonrpc: "2.0", id: 1, result: {} },
+        { jsonrpc: "2.0", id: 2, error: { code: -32603, message: "Internal error" } },
+        { jsonrpc: "2.0", id: 3, error: { code: -32603, message: "Internal error" } },
+      ]);
+    }
+    expect(dispatchedIds).toEqual([1, 2, 3, 1, 2, 3]);
+
+    // 4. Stdio synchronous iterator throw still drains pending writes before rejecting.
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    const ioErr = new Error("sync EIO");
+    let cursor = 0;
+    let settled = false;
+    let wrote = false;
+    const op = serveSmsMcpStdio(
+      {
+        async handle(msg) {
+          return { jsonrpc: "2.0", id: (msg as { id: number }).id, result: {} };
+        },
+      },
+      {
+        input: {
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                if (cursor === 0) {
+                  cursor += 1;
+                  return Promise.resolve({ value: '{"jsonrpc":"2.0","id":1,"method":"ping"}\n', done: false });
+                }
+                throw ioErr;
+              },
+            };
+          },
+        },
+        async write() {
+          wrote = true;
+          await writeGate;
+        },
+      },
+    ).catch((err) => {
+      settled = true;
+      return err;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(wrote).toBe(true);
+    expect(settled).toBe(false);
+    releaseWrite();
+    expect(await op).toBe(ioErr);
+  });
 });
