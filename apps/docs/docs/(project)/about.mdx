@@ -23,7 +23,7 @@ Checked against the 0.1.1 package on 2026-12-02.
 
 {/* unreleased: remove when sms-sdk#6 ships */}
 :::note[Coming in the next release, 0.2.0]
-Version 0.2.0 adds `sms.getMessage()` for delivery-status lookups and `parseSmsWebhooks()` for Bandwidth and Sinch requests that carry several events. On 0.1.1, `parseSmsWebhook()` rejects a Bandwidth callback that carries several events and returns only the first entry of a Sinch delivery report that carries several. Track it in [the release PR](https://github.com/opencoredev/sms-sdk/pull/6).
+Version 0.2.0 adds `sms.sendMany()` for ordered batch sending, `sms.getMessage()` for delivery-status lookups, `parseSmsWebhooks()` for multi-event Bandwidth and Sinch requests, Bandwidth MMS (`mediaUrls`), the zero-dependency `@opencoredev/sms-sdk/mcp` server, and five new CLI commands (`providers`, `send`, `lookup`, `webhooks verify`, `mcp`). On 0.1.1, `parseSmsWebhook()` rejects a Bandwidth callback that carries several events and returns only the first entry of a Sinch delivery report that carries several. Track it in [the release PR](https://github.com/opencoredev/sms-sdk/pull/6).
 :::
 
 ## Why it exists

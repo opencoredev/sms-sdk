@@ -87,6 +87,11 @@
       "import": "./dist/core/encoding.js",
       "default": "./dist/core/encoding.js"
     },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "import": "./dist/mcp/index.js",
+      "default": "./dist/mcp/index.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {

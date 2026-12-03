@@ -1,5 +1,5 @@
 /**
- * Bandwidth Messaging API v2 SMS adapter.
+ * Bandwidth Messaging API v2 SMS and MMS adapter.
  *
  * @see https://dev.bandwidth.com/docs/messaging
  * @packageDocumentation
@@ -63,7 +63,7 @@ export type BandwidthOptions = {
 /** Static capabilities of the Bandwidth adapter. */
 export const BANDWIDTH_CAPABILITIES: SmsCapabilities = freezeCapabilities({
   sendText: true,
-  mms: false,
+  mms: true,
   scheduling: false,
   validityPeriod: null,
   webhookUrlOverride: false,
@@ -76,7 +76,6 @@ export const BANDWIDTH_CAPABILITIES: SmsCapabilities = freezeCapabilities({
 /** Notes explaining why Bandwidth is marked `partial`. */
 export const BANDWIDTH_SUPPORT_NOTES: readonly string[] = Object.freeze([
   "Bandwidth does not sign messaging callbacks. The webhook parser requires the Basic credentials set on your Bandwidth application, and there is no replay window, so deduplicate events with `dedupeKey`.",
-  "The adapter intentionally supports the SMS endpoint only; Bandwidth MMS media is not enabled through this adapter.",
 ]);
 
 /** Bandwidth message parameters accepted in `providerOptions.bandwidth`. Parameters the SDK sets are reserved. */
@@ -87,8 +86,6 @@ export const BANDWIDTH_PROVIDER_OPTIONS = freezeProviderOptionsSpec({
     /** Carrier delivery priority. */
     priority: { type: "enum", wire: "priority", values: ["default", "high"] },
   },
-  // `media` stays reserved although the adapter never sends it: it keeps
-  // `extra.media` from turning an SMS-only send into MMS.
   reserved: ["from", "to", "text", "applicationId", "media", "expirationTime"],
 } as const satisfies ProviderOptionsSpec);
 
@@ -106,7 +103,8 @@ export type BandwidthMessageRequest = {
   [option: string]: string | string[] | undefined;
   from: string;
   to: string[];
-  text: string;
+  text?: string;
+  media?: string[];
   applicationId: string;
 };
 
@@ -216,9 +214,14 @@ export function buildBandwidthRequest(message: AdapterMessage, applicationId: st
   const request: BandwidthMessageRequest = {
     from: message.from.value,
     to: [message.to],
-    text: message.body,
     applicationId,
   };
+  if (message.body.length > 0) {
+    request.text = message.body;
+  }
+  if (message.mediaUrls.length > 0) {
+    request.media = [...message.mediaUrls];
+  }
   for (const field of message.providerFields ?? []) {
     request[field.wire] = String(field.value);
   }

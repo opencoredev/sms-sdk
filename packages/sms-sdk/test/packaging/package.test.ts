@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const PACKAGE_DIR = resolve(import.meta.dir, "../..");
-const SUBPATHS = ["", "/twilio", "/telnyx", "/plivo", "/vonage", "/bandwidth", "/sinch", "/webhooks", "/testing", "/encoding"];
+const SUBPATHS = ["", "/twilio", "/telnyx", "/plivo", "/vonage", "/bandwidth", "/sinch", "/webhooks", "/testing", "/encoding", "/mcp"];
 const ADAPTERS = ["twilio", "telnyx", "plivo", "vonage", "bandwidth", "sinch"];
 
 type PackFile = { path: string };
@@ -23,13 +23,16 @@ beforeAll(() => {
   const files: unknown = typeof first === "object" && first !== null && "files" in first ? first.files : undefined;
   packedFiles = Array.isArray(files) ? files.map((file: PackFile) => file.path) : [];
 
-  // Install the real tarball into a throwaway consumer project.
+  // Install the real tarball into a throwaway consumer project so package.json
+  // exports and the `bin` launcher (`node_modules/.bin/sms-sdk`) are both wired.
   consumerDir = mkdtempSync(join(tmpdir(), "sms-sdk-consumer-"));
   const tarball = run("npm", ["pack", "--ignore-scripts", "--pack-destination", consumerDir], PACKAGE_DIR).trim().split("\n").at(-1) ?? "";
-  const target = join(consumerDir, "node_modules", "@opencoredev", "sms-sdk");
-  mkdirSync(target, { recursive: true });
-  run("tar", ["-xzf", join(consumerDir, tarball), "-C", target, "--strip-components=1"], consumerDir);
   writeFileSync(join(consumerDir, "package.json"), JSON.stringify({ name: "consumer", type: "module", private: true }));
+  run(
+    "npm",
+    ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--offline", join(consumerDir, tarball)],
+    consumerDir,
+  );
 }, 180_000);
 
 afterAll(() => {
@@ -147,7 +150,22 @@ describe("published package", () => {
     const tsc = join(dirname(Bun.resolveSync("typescript/package.json", PACKAGE_DIR)), "bin", "tsc");
     writeFileSync(
       join(consumerDir, "options.ts"),
-      `import { createSmsClient, type SmsSendInput } from "@opencoredev/sms-sdk";
+      `import {
+  createSmsClient,
+  type SmsSendInput,
+  type SmsSendManyItemResult,
+  type SmsSendManyOptions,
+} from "@opencoredev/sms-sdk";
+import {
+  createSmsMcpHttpHandler,
+  createSmsMcpServer,
+  createStdioLineWriter,
+  serveSmsMcpStdio,
+  type SmsMcpClient,
+  type StdioLineWriter,
+  type StdioLineWriterOptions,
+  type StdioWritableStream,
+} from "@opencoredev/sms-sdk/mcp";
 import { twilio } from "@opencoredev/sms-sdk/twilio";
 import { telnyx } from "@opencoredev/sms-sdk/telnyx";
 
@@ -158,6 +176,34 @@ const input: SmsSendInput = {
   providerOptions: { twilio: { shortenUrls: true, extra: { TrafficType: "free" } }, telnyx: { autoDetect: true } },
 };
 void sms.validate(input);
+const batchOptions: SmsSendManyOptions = { concurrency: 4 };
+const batchPromise: Promise<readonly SmsSendManyItemResult[]> = sms.sendMany([input], batchOptions);
+void batchPromise;
+
+const mcpClient: SmsMcpClient = sms;
+const mcpServer = createSmsMcpServer(mcpClient, { allowLiveSend: false });
+const httpHandler = createSmsMcpHttpHandler(mcpServer, {
+  authorize: () => true,
+  maxBatchConcurrency: 4,
+});
+void httpHandler;
+const fakeStream: StdioWritableStream = {
+  write: (_chunk, cb) => {
+    cb?.(null);
+    return true;
+  },
+  on: () => undefined,
+  once: () => undefined,
+  off: () => undefined,
+};
+const writerOptions: StdioLineWriterOptions = { onError: () => undefined };
+const writer: StdioLineWriter = createStdioLineWriter(fakeStream, writerOptions);
+const emptyInput: AsyncIterable<string> = {
+  async *[Symbol.asyncIterator]() {},
+};
+void serveSmsMcpStdio(mcpServer, { input: emptyInput, write: writer });
+writer.dispose();
+
 // @ts-expect-error unknown Twilio option
 const unknownOption: SmsSendInput = { to: "+14155550123", body: "hi", providerOptions: { twilio: { shortenUrl: true } } };
 // @ts-expect-error vonage is not imported, so it has no key
@@ -171,6 +217,7 @@ export { unknownOption, notImported };
         compilerOptions: {
           strict: true,
           exactOptionalPropertyTypes: true,
+          noUncheckedIndexedAccess: true,
           module: "NodeNext",
           moduleResolution: "NodeNext",
           target: "ES2022",
@@ -183,7 +230,7 @@ export { unknownOption, notImported };
       }),
     );
     expect(run("node", [tsc, "-p", consumerDir], consumerDir)).toBe("");
-  });
+  }, 30_000);
 
   test("a custom adapter's providerOptions augmentation works in any file order", () => {
     const tsc = join(dirname(Bun.resolveSync("typescript/package.json", PACKAGE_DIR)), "bin", "tsc");
@@ -230,7 +277,7 @@ export const input: SmsSendInput = {
       );
       expect(run("node", [tsc, "-p", consumerDir], consumerDir)).toBe("");
     }
-  });
+  }, 30_000);
 
   test("Telnyx Ed25519 webhook verification works under Node", () => {
     const script = `
@@ -245,9 +292,56 @@ export const input: SmsSendInput = {
     expect(run("node", ["--input-type=module", "-e", script], consumerDir).trim()).toBe("message.delivered");
   });
 
-  test("the CLI runs under Node from the installed package", () => {
-    const output = run("node", [join(consumerDir, "node_modules/@opencoredev/sms-sdk/dist/cli/bin.js"), "--help"], consumerDir);
-    expect(output).toContain("Usage: sms-sdk doctor");
+  test("the installed CLI launcher runs under Node from the installed package", () => {
+    const bin = join(consumerDir, "node_modules/.bin/sms-sdk");
+    const help = run(bin, ["--help"], consumerDir);
+    expect(help).toContain("Usage: sms-sdk <command>");
+    expect(help).toContain("doctor");
+    expect(help).toContain("providers");
+    expect(help).toContain("send");
+    expect(help).toContain("lookup");
+    expect(help).toContain("webhooks verify");
+    expect(help).toContain("mcp");
+    const providers = JSON.parse(run(bin, ["providers", "--json"], consumerDir)) as Array<{ name: string }>;
+    expect(providers.map((p) => p.name)).toEqual(["twilio", "telnyx", "plivo", "vonage", "bandwidth", "sinch"]);
+
+    const mcpInput = [
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }),
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    ].join("\n") + "\n";
+    const mcpResult = spawnSync(bin, ["mcp"], {
+      cwd: consumerDir,
+      encoding: "utf8",
+      input: mcpInput,
+      timeout: 30_000,
+      env: {
+        PATH: process.env.PATH,
+        TWILIO_ACCOUNT_SID: "AC0123456789abcdef0123456789abcdef",
+        TWILIO_AUTH_TOKEN: "fixture-token",
+        TWILIO_FROM: "+15005550006",
+      },
+    });
+    expect(mcpResult.status).toBe(0);
+    expect(mcpResult.stderr).toBe("");
+    const frames = mcpResult.stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { jsonrpc: string; id: number; result?: Record<string, unknown> });
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toMatchObject({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { protocolVersion: "2025-06-18" },
+    });
+    const tools = (frames[1]?.result?.tools as Array<{ name: string }> | undefined) ?? [];
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "sms_capabilities",
+      "sms_estimate_segments",
+      "sms_validate",
+      "sms_get_message",
+      "sms_send",
+    ]);
   });
 });
 
@@ -276,11 +370,16 @@ describe("module isolation", () => {
     const files = [...reachable(join(dist, "providers", `${adapter}.js`))].map((file) => file.slice(dist.length + 1));
     const others = ADAPTERS.filter((other) => other !== adapter).map((other) => `providers/${other}.js`);
     expect(files.filter((file) => others.includes(file))).toEqual([]);
-    expect(files.some((file) => file.startsWith("webhooks/") || file.startsWith("testing/") || file.startsWith("cli/"))).toBe(false);
+    expect(files.some((file) => file.startsWith("webhooks/") || file.startsWith("testing/") || file.startsWith("cli/") || file.startsWith("mcp/"))).toBe(false);
   });
 
-  test("the root entry loads no adapter, webhook, or CLI code", () => {
+  test("the root entry loads no adapter, webhook, CLI, or MCP code", () => {
     const files = [...reachable(join(dist, "index.js"))].map((file) => file.slice(dist.length + 1));
+    expect(files.filter((file) => /^(providers|webhooks|testing|cli|mcp)\//.test(file))).toEqual([]);
+  });
+
+  test("the MCP entry loads no adapter, webhook, testing, or CLI code", () => {
+    const files = [...reachable(join(dist, "mcp/index.js"))].map((file) => file.slice(dist.length + 1));
     expect(files.filter((file) => /^(providers|webhooks|testing|cli)\//.test(file))).toEqual([]);
   });
 

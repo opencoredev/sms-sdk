@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": [
+    "**/dist/**",
+    "apps/docs/.astro/**",
+    "apps/docs/.blume/**",
+    "apps/docs/.vercel/**"
+  ],
+  "plugins": ["typescript", "unicorn", "oxc"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "oxc/no-accumulating-spread": "error",
+    "typescript/no-explicit-any": "error"
+  },
+  "overrides": [
+    {
+      "files": ["packages/*/test/**"],
+      "rules": {
+        "unicorn/no-thenable": "off",
+        "unicorn/no-new-array": "off"
+      }
+    }
+  ],
+  "env": {
+    "builtin": true
+  }
+}

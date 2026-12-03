@@ -151,6 +151,34 @@ export type SmsSendOptions = {
   readonly signal?: AbortSignal;
 };
 
+/**
+ * Options for {@link SmsClient.sendMany}. Batches accept up to 1,000,000
+ * messages per call; larger inputs throw `ConfigurationError` before sending.
+ */
+export type SmsSendManyOptions = {
+  /**
+   * Maximum number of messages sent concurrently. Must be an integer from 1 to
+   * 100. Default `1` (sends sequentially in input order). Results always come
+   * back in input order regardless of concurrency.
+   */
+  readonly concurrency?: number;
+  /**
+   * Cancels queued and in-flight sends. Queued items that have not started
+   * settle with `SendAbortedError`; in-flight items follow the same abort
+   * semantics as `send()`.
+   */
+  readonly signal?: AbortSignal;
+};
+
+/**
+ * One settled entry from {@link SmsClient.sendMany}, preserving input order.
+ * On failure, `error` is usually an `SmsError` subclass, though custom
+ * `beforeSend` hooks may throw arbitrary values; narrow with `isSmsError(item.error)`.
+ */
+export type SmsSendManyItemResult =
+  | { readonly ok: true; readonly index: number; readonly result: SmsSendResult }
+  | { readonly ok: false; readonly index: number; readonly error: unknown };
+
 /** Options for a single `getMessage()` call. */
 export type SmsGetMessageOptions = {
   /**
@@ -187,6 +215,17 @@ export interface SmsClient {
    * @throws {IdempotencyConflictError | IdempotencyInProgressError} with an idempotency store.
    */
   send(input: SmsSendInput, options?: SmsSendOptions): Promise<SmsSendResult>;
+  /**
+   * Sends a batch of logical messages with bounded concurrency and settled
+   * per-item outcomes in exact input order.
+   *
+   * Per-message failures never reject the batch or discard accepted results:
+   * inspect each entry's `ok` discriminant and handle `HandoffUnknownError`
+   * without resending automatically.
+   *
+   * @throws {ConfigurationError} when `inputs` is not an array, or `options`, `concurrency`, or `signal` is invalid.
+   */
+  sendMany(inputs: readonly SmsSendInput[], options?: SmsSendManyOptions): Promise<readonly SmsSendManyItemResult[]>;
   /** Local preflight: E.164, sender, body, capabilities, and segment estimate. Never sends. */
   validate(input: SmsSendInput): SmsValidationResult;
   /**

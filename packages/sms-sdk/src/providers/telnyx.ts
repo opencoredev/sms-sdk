@@ -21,6 +21,7 @@ import type {
 } from "../core/adapters.js";
 import { ConfigurationError } from "../core/errors.js";
 import {
+  bearerAuthorization,
   exchange,
   foundMessage,
   freezeCapabilities,
@@ -155,7 +156,7 @@ export function telnyx(options: TelnyxOptions): SmsAdapter {
   const baseUrl = resolveBaseUrl(rawBaseUrl as string | undefined, "https://api.telnyx.com", "Telnyx");
   const url = `${baseUrl}/v2/messages`;
   const fetcher: FetchLike = resolveFetcher(rawFetch as FetchLike | undefined, "Telnyx");
-  const authorization = `Bearer ${rawApiKey}`;
+  const authorization = bearerAuthorization(rawApiKey, "Telnyx");
 
   return {
     name: "telnyx",

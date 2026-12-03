@@ -98,7 +98,7 @@ await sms.send({
 
 - Type: `readonly string[]`, absolute `http` or `https` URLs
 - Optional
-- MMS media. Needs `capabilities.mms`: Twilio (up to 10 URLs), Telnyx, and Plivo. Each URL must be reachable by the provider, and `body` may be empty. Many countries outside the US and Canada do not support MMS, and the provider rejects it there.
+- MMS media. Needs `capabilities.mms`: Twilio (up to 10 URLs), Telnyx, Plivo, and (from 0.2.0) Bandwidth. Each URL must be reachable by the provider, and `body` may be empty. Many countries outside the US and Canada do not support MMS, and the provider rejects it there.
 
 ### `sendAt`
 
@@ -243,6 +243,53 @@ type SendAttempt =
 
 [Errors](/reference/errors) has details and the action for each. An error thrown or rejected via a native `Promise` by your `beforeSend` propagates unchanged; malformed decisions and rejecting non-native thenables fail closed with `PolicyRejectedError`.
 
+## `sms.sendMany(inputs, options?)`
+
+{/* unreleased: remove when sms-sdk#6 ships */}
+:::note[Coming in the next release, 0.2.0]
+`sms.sendMany()` ships in 0.2.0. The current npm version, 0.1.1, only has `sms.send()`. Track it in [the release PR](https://github.com/opencoredev/sms-sdk/pull/6).
+:::
+
+Sends a batch of logical messages with bounded concurrency and returns one settled entry per message in exact input order. Per-message failures never reject the batch or discard accepted results, so you always know which recipients were accepted, rejected, or left unknown.
+
+```ts
+import { HandoffUnknownError, isSmsError } from "@opencoredev/sms-sdk";
+import { sms } from "./sms";
+
+const settled = await sms.sendMany(
+  [
+    { to: "+14155550101", body: "Order #101 shipped.", idempotencyKey: "order:101:shipped" },
+    { to: "+14155550102", body: "Order #102 shipped.", idempotencyKey: "order:102:shipped" },
+  ],
+  { concurrency: 5 },
+);
+
+for (const item of settled) {
+  if (item.ok) {
+    console.log(item.index, item.result.providerId);
+    continue;
+  }
+  try {
+    if (isSmsError(item.error)) {
+      if (item.error instanceof HandoffUnknownError) {
+        console.error(item.index, "unknown outcome; reconcile before resending");
+      } else {
+        console.error(item.index, item.error.code, "retrySafe:", item.error.retrySafe);
+      }
+    } else {
+      console.error(item.index, "unexpected non-SMS error");
+    }
+  } catch {
+    console.error(item.index, "unexpected error");
+  }
+}
+```
+
+- `inputs`: up to `1,000,000` messages per call. Larger arrays throw `ConfigurationError` before snapshotting or sending. Because `sendMany` snapshots all inputs upfront to protect queued recipients from caller mutations, chunk very large campaigns (for example a few thousand messages per call) to keep peak memory bounded on serverless runtimes.
+- `options.concurrency`: positive integer from `1` to `100`. Defaults to `1` (sequential in input order) so batches do not surprise provider rate limits. Results always match input order regardless of concurrency.
+- `options.signal`: cancels queued and in-flight sends. Queued items that have not started settle with `SendAbortedError`; in-flight items follow the same abort semantics as `send()`.
+- Throws `ConfigurationError` before sending anything when `inputs` is not an array or `options`, `concurrency`, or `signal` is invalid.
+
 ## Types
 
-`SmsSendInput`, `SmsSendOptions`, `SmsSendResult`, `SmsProviderOptions`, `ProviderOptionsSpec`, `ProviderOptionsOf`, `ProviderExtra`, `SmsFrom`, `Delivery`, `Handoff`, `SendAttempt`, `RejectionCategory`, and `UnknownReason` are exported as types from `@opencoredev/sms-sdk`. `E164` is exported from the same path.
+`SmsSendInput`, `SmsSendOptions`, `SmsSendResult`, `SmsSendManyOptions`, `SmsSendManyItemResult`, `SmsProviderOptions`, `ProviderOptionsSpec`, `ProviderOptionsOf`, `ProviderExtra`, `SmsFrom`, `Delivery`, `Handoff`, `SendAttempt`, `RejectionCategory`, and `UnknownReason` are exported as types from `@opencoredev/sms-sdk`. `E164` is exported from the same path.

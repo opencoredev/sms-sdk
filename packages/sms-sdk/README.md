@@ -34,7 +34,7 @@ const result = await sms.send({
 console.log(result.providerId, result.handoff, result.delivery); // "SM...", "accepted", "queued"
 ```
 
-`send()` resolves only when the provider accepted the message. Acceptance means the provider queued it, not that a phone received it; delivery arrives later through a status webhook.
+`send()` resolves only when the provider accepted the message. Acceptance means the provider queued it, not that a phone received it; delivery arrives later through a status webhook. For batches, `sms.sendMany(inputs, { concurrency, signal })` sends with bounded concurrency (`1` to `100`, default `1`) and returns settled `{ ok, index, result | error }` entries in exact input order so partial failures never discard accepted sends.
 
 ## Switch providers
 
@@ -140,7 +140,7 @@ The parser reads the raw body once and verifies the signature before reading any
 | Telnyx | supported | Messaging v2 | long code, toll-free, short code, alphanumeric, messaging profile | yes | yes | no | Ed25519 |
 | Plivo | partial | Message API | long code, toll-free, short code, alphanumeric, Powerpack | yes | no | 5-10799 s | HMAC-SHA256 V2 |
 | Vonage | partial | Messages API v1 | long code, toll-free, alphanumeric | no | no | 20-604800 s | HS256 JWT (JWT auth only) |
-| Bandwidth | partial | Messaging API v2 | long code, toll-free, short code | no | no | no | application boundary |
+| Bandwidth | partial | Messaging API v2 | long code, toll-free, short code | yes | no | no | application boundary |
 | Sinch | partial | SMS API batches | long code, toll-free, short code, alphanumeric | no | yes | 1-2592000 s | configurable callback auth |
 
 Plivo, Vonage, Bandwidth, and Sinch are partial because parts of their error responses are undocumented, so fewer rejections can be classified for fallback. Bandwidth does not sign webhooks, so its parser checks the Basic credentials on your Bandwidth application, and Sinch does not publish its SMS HMAC format. [PROVIDERS.md](./PROVIDERS.md) lists every fact used, its source, and what could not be confirmed.
@@ -160,13 +160,18 @@ const sms = createSmsClient({ adapters: [adapter] });
 
 `/testing` also has `mockFetch()`, signed webhook request builders for Twilio, Telnyx, Plivo, and Vonage, and `runSmsAdapterContract()` for adapter authors.
 
-## Doctor
+## CLI
 
 ```bash
+npx @opencoredev/sms-sdk providers
 npx @opencoredev/sms-sdk doctor --adapter twilio --body "Hello 📦"
+npx @opencoredev/sms-sdk send --adapter twilio --to +14155550123 --body "Hello"
+npx @opencoredev/sms-sdk lookup --adapter twilio --id SM0123456789abcdef0123456789abcdef
+npx @opencoredev/sms-sdk webhooks verify --provider telnyx --header "telnyx-signature-ed25519:..." --header "telnyx-timestamp:..." --body -
+npx @opencoredev/sms-sdk mcp
 ```
 
-The default dry run makes no network calls. It checks environment variables, configuration, sender format, and the segment estimate, and reports credentials, registration, and webhook reachability as "not verified". `--live` sends one billable message and requires `--to`, `--confirm-to`, and `--confirm-from`.
+`doctor` and `send` run as dry runs by default with zero network calls. `--live` sends one billable message and requires `--to`, `--confirm-to`, and `--confirm-from`. `sms-sdk mcp` (and the `@opencoredev/sms-sdk/mcp` subpath) exposes `sms_capabilities`, `sms_estimate_segments`, `sms_validate`, `sms_get_message`, and dry-run-by-default `sms_send` over stdio or Streamable HTTP with zero runtime dependencies.
 
 ## Compliance
 

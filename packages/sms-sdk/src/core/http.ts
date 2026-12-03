@@ -83,7 +83,7 @@ export type HttpRequest = {
 export async function exchange(fetcher: FetchLike, url: string, init: HttpRequest): Promise<HttpExchange> {
   try {
     const response = await fetcher(url, init);
-    const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
+    const text = await readBoundedText(response, MAX_RESPONSE_BYTES, { signal: init.signal });
     if (text === undefined) {
       return {
         kind: "failed",
@@ -125,11 +125,37 @@ export interface BoundedTextSource {
     | null;
 }
 
+/** Thrown by {@link readBoundedText} when `fatal: true` encounters invalid UTF-8 bytes. */
+export class InvalidUtf8Error extends Error {
+  constructor() {
+    super("Request body is not valid UTF-8.");
+    this.name = "InvalidUtf8Error";
+  }
+}
+
+/** Thrown by {@link readBoundedText} when the provided `AbortSignal` aborts. */
+export class RequestAbortedError extends Error {
+  constructor() {
+    super("Request was aborted.");
+    this.name = "RequestAbortedError";
+  }
+}
+
 /** Reads a response or request body as UTF-8, or returns `undefined` (and cancels the stream) once it passes `maxBytes`. */
 export async function readBoundedText(
   source: BoundedTextSource,
   maxBytes: number,
+  options?: { readonly fatal?: boolean; readonly signal?: AbortSignal },
 ): Promise<string | undefined> {
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    try {
+      void Promise.resolve(source.body?.cancel?.()).catch(() => undefined);
+    } catch {
+      // Ignore cancel errors once the request is already aborted.
+    }
+    throw new RequestAbortedError();
+  }
   const declared = Number(source.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
     try {
@@ -143,24 +169,77 @@ export async function readBoundedText(
     return "";
   }
   const reader = source.body.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      return text + decoder.decode();
+  const fatal = options?.fatal === true;
+  const decoder = new TextDecoder("utf-8", { fatal });
+  let aborted = false;
+  let abortReject: ((error: Error) => void) | undefined;
+  const abortPromise =
+    signal === undefined
+      ? undefined
+      : new Promise<never>((_resolve, reject) => {
+          abortReject = reject;
+        });
+  abortPromise?.catch(() => undefined);
+  const onAbort = (): void => {
+    aborted = true;
+    try {
+      void Promise.resolve(reader.cancel?.()).catch(() => undefined);
+    } catch {
+      // Ignore cancel errors once aborted.
     }
-    total += intrinsicChunkByteLength(value);
-    if (total > maxBytes) {
-      try {
-        void Promise.resolve(reader.cancel?.()).catch(() => undefined);
-      } catch {
-        // Ignore cancel errors once the body is already rejected as oversized.
+    abortReject?.(new RequestAbortedError());
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  const readAll = async (): Promise<string | undefined> => {
+    let text = "";
+    let total = 0;
+    for (;;) {
+      if (aborted || signal?.aborted) {
+        throw new RequestAbortedError();
       }
-      return undefined;
+      const { done, value } = await reader.read();
+      if (aborted || signal?.aborted) {
+        throw new RequestAbortedError();
+      }
+      if (done) {
+        try {
+          return text + decoder.decode();
+        } catch {
+          throw new InvalidUtf8Error();
+        }
+      }
+      total += intrinsicChunkByteLength(value);
+      if (total > maxBytes) {
+        try {
+          void Promise.resolve(reader.cancel?.()).catch(() => undefined);
+        } catch {
+          // Ignore cancel errors once the body is already rejected as oversized.
+        }
+        return undefined;
+      }
+      try {
+        text += decoder.decode(value, { stream: true });
+      } catch {
+        try {
+          void Promise.resolve(reader.cancel?.()).catch(() => undefined);
+        } catch {
+          // Ignore cancel errors once invalid UTF-8 is rejected.
+        }
+        throw new InvalidUtf8Error();
+      }
     }
-    text += decoder.decode(value, { stream: true });
+  };
+
+  try {
+    if (abortPromise === undefined) {
+      return await readAll();
+    }
+    const readPromise = readAll();
+    readPromise.catch(() => undefined);
+    return await Promise.race([readPromise, abortPromise]);
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -498,6 +577,23 @@ export function basicAuthorization(username: string, password: string): string {
   } catch {
     throw new ConfigurationError("Basic auth credentials must contain only Latin-1 characters.");
   }
+}
+
+const PRINTABLE_ASCII_TOKEN = /^[\x21-\x7e]+$/;
+
+/**
+ * `Bearer` authorization header value.
+ *
+ * @throws {ConfigurationError} when the token contains whitespace, control
+ * characters, or non-ASCII characters that HTTP headers cannot safely carry.
+ */
+export function bearerAuthorization(token: string, provider: string): string {
+  if (!PRINTABLE_ASCII_TOKEN.test(token)) {
+    throw new ConfigurationError(
+      `${provider} Bearer credential must contain only printable ASCII characters with no whitespace.`,
+    );
+  }
+  return `Bearer ${token}`;
 }
 
 /** Builds structural, log-safe {@link ProviderErrorInfo}. */

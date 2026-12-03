@@ -37,11 +37,12 @@ try {
 }
 ```
 
-Import each adapter from its own subpath: `/twilio`, `/telnyx`, `/plivo`, `/vonage`, `/bandwidth`, `/sinch`. Webhooks are in `/webhooks`, test helpers in `/testing`.
+Import each adapter from its own subpath: `/twilio`, `/telnyx`, `/plivo`, `/vonage`, `/bandwidth`, `/sinch`. Webhooks are in `/webhooks`, test helpers in `/testing`, segment math in `/encoding`, and the zero-dependency MCP server in `/mcp`.
 
 ## Rules
 
-- `send()` resolves only when a provider accepted the message. Accepted is not delivered; delivery arrives by webhook or `sms.getMessage(providerId, { adapter })`.
+- `send()` resolves only when a provider accepted the message. Accepted is not delivered; delivery arrives by webhook or `sms.getMessage(providerId, { adapter })` (0.2.0+). Use `sms.sendMany(inputs, { concurrency, signal })` (0.2.0+) for bounded-concurrency batches that return settled `{ ok, index, result | error }` items in input order without discarding accepted sends on partial failure.
+- Note: npm `0.1.1` is current until `0.2.0` publishes. `getMessage()`, `sendMany()`, `parseSmsWebhooks()`, `fromByAdapter`, suppression helpers, Bandwidth MMS, expanded CLI commands (`providers`, `send`, `lookup`, `webhooks verify`, `mcp`), and `@opencoredev/sms-sdk/mcp` ship in `0.2.0`.
 - Check `error.retrySafe` before sending again. `HandoffUnknownError` is `retrySafe: false`: the outcome is unknown, so reconcile with the provider first and never retry it in a loop.
 - Set `idempotencyKey` per logical message (not per attempt) and give the client an idempotency store. Without a store, the client only coalesces concurrent calls with the same key; later calls can send again.
 - Fallback is off until `fallback: "on-known-rejection"`. It runs only after `auth`, `rate_limited`, `sender`, or `account` rejections, never after an unknown outcome or a `compliance` (opt-out) rejection. With fallback, set senders per adapter with `fromByAdapter` or each adapter's `from`.
@@ -52,7 +53,9 @@ Import each adapter from its own subpath: `/twilio`, `/telnyx`, `/plivo`, `/vona
 - Never set `unsafeSkipVerification` outside unit tests; it throws in production. Use the signed request builders from `/testing` instead.
 - Keep one suppression list across providers: `suppressionPolicy(list)` as `beforeSend`, and `applySuppressionEvent(list, event)` for each webhook event. Also add the number when a send is rejected with `category: "compliance"`.
 - In tests, use `memory()` and `mockFetch()` from `/testing`. Nothing there touches the network.
-- Bandwidth, Sinch, Plivo, and Vonage are `partial`; read `sms.capabilities()` or the provider page for what is not confirmed.
+- CLI commands: `sms-sdk doctor`, `sms-sdk providers`, `sms-sdk send` (dry-run by default; `--live` requires `--confirm-to` and `--confirm-from`), `sms-sdk lookup`, `sms-sdk webhooks verify`, and `sms-sdk mcp` (dry-run by default unless `--allow-live-send` is set).
+- Programmatic MCP: `@opencoredev/sms-sdk/mcp` exports `createSmsMcpServer`, `createStdioLineWriter` (use it with `process.stdout` and call `dispose()` in `finally` for backpressure and EPIPE handling), `serveSmsMcpStdio`, and `createSmsMcpHttpHandler` (with `maxBatchConcurrency`) with zero runtime dependencies.
+- MMS (`mediaUrls`) works with Twilio, Telnyx, Plivo, and Bandwidth (not Vonage or Sinch). Bandwidth, Sinch, Plivo, and Vonage are `partial`; read `sms.capabilities()` or the provider page for what is not confirmed.
 
 ## Focused Markdown
 

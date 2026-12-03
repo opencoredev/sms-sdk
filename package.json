@@ -7,17 +7,19 @@
     "packages/*"
   ],
   "devDependencies": {
-    "@sms-sdk/config": "workspace:*",
+    "@changesets/changelog-github": "^0.5.1",
     "@changesets/cli": "^2.31.1",
-    "@changesets/changelog-github": "^0.5.1"
+    "@sms-sdk/config": "workspace:*",
+    "oxlint": "1.96.0"
   },
   "scripts": {
     "dev": "bun run --cwd apps/docs dev",
     "build": "bun run --cwd packages/sms-sdk build && bun run --cwd apps/docs build",
     "test": "bun run --cwd packages/sms-sdk test && bun run --cwd apps/docs test",
+    "lint": "oxlint --disable-nested-config --deny-warnings --report-unused-disable-directives packages/sms-sdk apps/docs/scripts scripts",
     "typecheck": "bun run --cwd packages/sms-sdk check-types",
     "changeset": "changeset",
-    "version-packages": "changeset version && bun install --lockfile-only",
+    "version-packages": "changeset version && bun scripts/sync-sdk-version.ts && bun install --lockfile-only",
     "release": "changeset publish"
   },
   "overrides": {

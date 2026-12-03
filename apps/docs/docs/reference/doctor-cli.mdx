@@ -1,7 +1,20 @@
 ---
-title: "Doctor CLI"
-description: "sms-sdk doctor: check provider configuration without sending, preview encoding, and send one confirmed live message."
+title: "SMS SDK CLI"
+sidebar:
+  label: "CLI"
+description: "sms-sdk CLI reference: doctor, providers, send, lookup, webhooks verify, and the stdio MCP server with safe dry-run defaults."
 ---
+
+The `sms-sdk` CLI checks provider configuration, previews and sends messages with dry-run defaults, looks up delivery status, verifies webhook signatures locally, and runs the stdio MCP server (`doctor` shipped in `0.1.0`; the other five commands ship in `0.2.0`).
+
+| Command | Purpose | Network |
+| --- | --- | --- |
+| [`doctor`](#usage) | Check env vars, sender, and encoding | Dry run (`--live`) |
+| [`providers`](#sms-sdk-providers---json) | List providers, capabilities, and env readiness | None |
+| [`send`](#sms-sdk-send) | Validate or send one SMS/MMS message | Dry run (`--live`) |
+| [`lookup`](#sms-sdk-lookup) | Query delivery status by `providerId` | Read-only |
+| [`webhooks verify`](#sms-sdk-webhooks-verify) | Verify webhook signature and print events | None |
+| [`mcp`](#sms-sdk-mcp) | Run the zero-dependency stdio MCP server | Dry-run send; lookups live |
 
 `sms-sdk doctor` checks one provider's configuration from your environment variables and previews a message's encoding. By default it is a dry run that makes no network calls and sends nothing. It sends only with `--live` and explicit confirmation of the recipient and sender.
 
@@ -40,7 +53,7 @@ sms-sdk doctor --adapter <twilio|telnyx|plivo|vonage|bandwidth|sinch> [options]
 | `--from <sender>` | Sender to validate instead of the configured one. `+…` is a phone number, 3 to 8 digits a short code, anything else an alphanumeric sender ID. |
 | `--live` | Send one real, billable message. Requires `--to`, `--confirm-to`, and `--confirm-from`. |
 | `--confirm-to <+E164>` | Must equal `--to` when `--live` is set. |
-| `--confirm-from <sender>` | Must equal the sender in use, as printed, from `--from` or the environment. |
+| `--confirm-from <sender>` | Must equal the full sending value (`--from`, `<PROVIDER>_FROM`, `TWILIO_MESSAGING_SERVICE_SID`, or `PLIVO_POWERPACK_UUID`), not the masked `sender: +1********01` line printed in output. |
 | `--help` | Show usage. |
 
 The CLI reads the process environment and does not load `.env` files. Export them first, for example with `set -a; source .env; set +a` in a POSIX shell.
@@ -76,7 +89,7 @@ npx @opencoredev/sms-sdk doctor --adapter twilio --live \
   --to +14155550123 --confirm-to +14155550123 --confirm-from +15550100001
 ```
 
-The live send runs only when every dry-run check passed, `--to` is E.164, `--confirm-to` equals `--to`, and `--confirm-from` equals the sender that will be used. It sends exactly one message and prints the provider's message ID and delivery status, or the error `code`, message, and `retrySafe`. It costs one message at your provider's rates.
+The live send runs only when every dry-run check passed, `--to` is E.164, `--confirm-to` equals `--to`, and `--confirm-from` equals the exact unmasked sender value that will be used (`--from`, `<PROVIDER>_FROM`, `TWILIO_MESSAGING_SERVICE_SID`, or `PLIVO_POWERPACK_UUID`). It sends exactly one message and prints the provider's message ID and delivery status, or the error `code`, message, and `retrySafe`. It costs one message at your provider's rates.
 
 ## Output labels and exit codes
 
@@ -102,3 +115,95 @@ npx @opencoredev/sms-sdk doctor --adapter telnyx --body "Your order has shipped.
 ```
 
 Never pass `--live` in CI.
+
+## Other CLI commands
+
+{/* unreleased: remove when sms-sdk#6 ships */}
+:::note[Coming in the next release, 0.2.0]
+`providers`, `send`, `lookup`, `webhooks verify`, and `mcp` ship in 0.2.0. The current npm version, 0.1.1, provides `sms-sdk doctor` only. Track it in [the release PR](https://github.com/opencoredev/sms-sdk/pull/6).
+:::
+
+### `sms-sdk providers [--json]`
+
+Lists all six built-in providers, their support status, capabilities (MMS, scheduling, validity period, webhook URL override, message lookup), required environment variables, and whether each provider has a complete credential set configured in env. Makes no network calls.
+
+```bash
+npx @opencoredev/sms-sdk providers --json
+```
+
+Exit codes: `0` on success, `2` on invalid flags.
+
+### `sms-sdk send`
+
+Validates a message locally by default (dry run, no network calls). Pass `--live` with `--confirm-to` and `--confirm-from` matching the recipient and sender to send one billable message.
+
+```bash
+npx @opencoredev/sms-sdk send --adapter twilio --to +14155550123 --body "Your code is 123456."
+```
+
+| Flag | Required | Notes |
+| --- | --- | --- |
+| `--adapter <name>` | Yes | `twilio`, `telnyx`, `plivo`, `vonage`, `bandwidth`, or `sinch` |
+| `--to <e164>` | Yes | Recipient number in E.164 format |
+| `--body <text>` | Unless `--media` | Use `--body=...` for text starting with `--` or `-h` |
+| `--from <sender>` | Optional | Overrides the adapter's env default sender with a bare E.164 number, short code digits, or alphanumeric sender ID (use `TWILIO_MESSAGING_SERVICE_SID` or `PLIVO_POWERPACK_UUID` for Messaging Services or Powerpacks) |
+| `--media <url>` | Optional | Repeatable absolute `http` or `https` media URL for MMS |
+| `--webhook-url <url>` | Optional | Per-message status webhook URL |
+| `--validity-period <sec>` | Optional | Positive integer validity period in seconds |
+| `--vonage-auth <basic\|jwt>` | Optional | Selects Basic or JWT auth when both Vonage credential sets are in env |
+| `--live` | Optional | Sends one real billable message; requires `--confirm-to` and `--confirm-from` |
+| `--confirm-to <e164>` / `--confirm-from <sender>` | With `--live` | Must exactly match the resolved recipient and sender |
+| `--json` | Optional | Machine-readable JSON output |
+
+Exit codes: `0` when valid/accepted, `1` on validation/send failure, `2` on invalid flags.
+
+### `sms-sdk lookup`
+
+Looks up a sent message's delivery status with the provider by `providerId`. Read-only; never sends.
+
+```bash
+npx @opencoredev/sms-sdk lookup --adapter twilio --id SM0123456789abcdef0123456789abcdef --json
+```
+
+Flags: `--adapter <name>` (required), `--id <providerId>` (required), `--vonage-auth <basic|jwt>`, `--json`. Exit codes: `0` when the lookup completes (including when `found` is `false`; scripts can branch on `found`), `1` on lookup error, `2` on invalid flags.
+
+### `sms-sdk webhooks verify`
+
+Verifies a webhook request locally with `parseSmsWebhooks()` and prints the normalized events or the exact signature/payload failure reason. Pass `--body -` to read the raw request body from stdin.
+
+```bash
+TELNYX_PUBLIC_KEY=... npx @opencoredev/sms-sdk webhooks verify \
+  --provider telnyx \
+  --header "telnyx-signature-ed25519:..." \
+  --header "telnyx-timestamp:..." \
+  --body - --json < webhook.json
+```
+
+:::caution[Set `--url` or `--public-url` for Twilio and Plivo]
+`--url` defaults to `https://example.com/webhooks/sms`. Twilio and Plivo sign the exact webhook URL, so verification fails unless `--url` or `--public-url` matches the URL the provider signed.
+:::
+
+Prefer environment variables for secrets; passing `--auth-token`, `--signature-secret`, `--password`, or `--webhook-secret` as CLI flags emits a stderr warning because flags can appear in shell history and process listings.
+
+| Flag | Env fallback | Notes |
+| --- | --- | --- |
+| `--provider <name>` | — | Required: `twilio`, `telnyx`, `plivo`, `vonage`, `bandwidth`, or `sinch` |
+| `--url <url>` | — | Request URL; defaults to `https://example.com/webhooks/sms` |
+| `--public-url <url>` | — | Public URL used for Twilio and Plivo signature verification behind a proxy |
+| `--method <GET\|POST>` | — | Defaults to `POST`; `GET` forbids `--body` |
+| `--body <text\|->` | — | Raw request body, or `-` to read from stdin (max 1 MiB); use `--body=...` for values starting with `--` |
+| `--header "Name: value"` | — | Repeatable request header |
+| `--trust-proxy` | — | Honors `X-Forwarded-Proto` / `X-Forwarded-Host` when resolving the signed URL |
+| `--tolerance-sec <sec>` | — | Replay window for Telnyx, Vonage, and Sinch HMAC (default `300`) |
+| `--auth-token <token>` | `TWILIO_AUTH_TOKEN`, `PLIVO_AUTH_TOKEN` | Twilio / Plivo signing secret (prefer env) |
+| `--public-key <base64>` | `TELNYX_PUBLIC_KEY` | Telnyx Ed25519 public key |
+| `--signature-secret <secret>` | `VONAGE_SIGNATURE_SECRET` | Vonage HS256 JWT secret (prefer env) |
+| `--username <user>` / `--password <pass>` | `BANDWIDTH_CALLBACK_USERNAME` / `BANDWIDTH_CALLBACK_PASSWORD`, `SINCH_WEBHOOK_USERNAME` / `SINCH_WEBHOOK_PASSWORD` | Basic auth credentials for Bandwidth or Sinch (prefer env) |
+| `--webhook-secret <secret>` | `SINCH_WEBHOOK_SECRET` | Sinch HMAC webhook secret (prefer env; cannot be combined with `--username`/`--password`) |
+| `--json` | — | Prints normalized events or `{ ok: false, error }` as JSON |
+
+Exit codes: `0` when signature and payload verify, `1` when verification fails, `2` on invalid flags.
+
+### `sms-sdk mcp`
+
+Starts the zero-dependency stdio MCP server over your configured environment adapters. Runs in dry-run preview mode by default unless `--allow-live-send` is explicitly passed. Supports repeatable `--adapter <name>`, `--vonage-auth <basic|jwt>`, and `--allow-live-send`. The default CLI client configures no persistent idempotency store (concurrent calls coalesce in-process; cross-call deduplication requires `createSmsMcpServer` with a store-backed `SmsClient`). Exit codes: `0` on clean EOF, `1` on startup/stream error, `2` on invalid flags. See [MCP server](/reference/mcp) for tools and HTTP hosting.

@@ -30,7 +30,7 @@ Per provider:
 | Telnyx | `apiKey`; `messagingProfileId` for alphanumeric senders | Public key | No `validityPeriodSec` |
 | Plivo | `authId`, `authToken` | Auth Token, plus `publicUrl` behind a proxy | No `sendAt`. Most rejections are `request`, so fallback rarely triggers. |
 | Vonage | `applicationId`, `privateKey` (JWT), or `apiKey`, `apiSecret` (Basic) | Signature secret | No MMS, short codes, or `sendAt`. Basic auth gets no webhooks, so use JWT. |
-| Bandwidth | `userId`, `apiToken`, `apiSecret`, `applicationId` | Callback username and password | No MMS, `sendAt`, `validityPeriodSec`, per-message `webhookUrl`, or alphanumeric senders |
+| Bandwidth | `userId`, `apiToken`, `apiSecret`, `applicationId` | Callback username and password | MMS via `mediaUrls` from 0.2.0. No `sendAt`, `validityPeriodSec`, per-message `webhookUrl`, or alphanumeric senders |
 | Sinch | `servicePlanId`, `apiToken` | Basic credentials or HMAC secret | No MMS. Set `providerOptions.sinch.deliveryReport` to get status webhooks. |
 
 The [provider comparison](/providers/overview) has the full capability and sender tables.

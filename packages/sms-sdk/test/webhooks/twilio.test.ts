@@ -251,6 +251,19 @@ describe("Twilio JSON bodies (bodySHA256)", () => {
     expect(error).toMatchObject({ reason: "body_hash_mismatch" });
   });
 
+  test("rejects a JSON webhook missing bodySHA256 with a clear body_hash_mismatch error", async () => {
+    const signature = await computeTwilioSignature({ authToken: AUTH_TOKEN, url: URL_PUBLIC, params: [] });
+    const req = new Request(URL_PUBLIC, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-twilio-signature": signature },
+      body,
+    });
+    const error = await rejection(parse(req));
+    expect(error).toBeInstanceOf(WebhookSignatureError);
+    expect(error).toMatchObject({ reason: "body_hash_mismatch" });
+    expect((error as WebhookSignatureError).message).toContain("bodySHA256");
+  });
+
   test("checks the signature before parsing malformed JSON", async () => {
     const malformed = '{"MessageSid":';
     const signed = await jsonRequest(malformed);
@@ -273,6 +286,34 @@ describe("Twilio JSON bodies (bodySHA256)", () => {
   test("reports malformed JSON only after verification passes", async () => {
     const error = await rejection(parse(await jsonRequest('{"MessageSid":')));
     expect(error).toBeInstanceOf(WebhookPayloadError);
+  });
+
+  test("treats form webhooks with application/json in a Content-Type parameter as form-encoded", async () => {
+    const signed = await signedTwilioRequest({
+      authToken: AUTH_TOKEN,
+      url: URL_PUBLIC,
+      params: {
+        MessageSid: TWILIO_MESSAGE_SID,
+        From: "+14155550123",
+        To: "+15005550006",
+        Body: "hello",
+        SmsStatus: "received",
+      },
+    });
+    const headers = new Headers(signed.headers);
+    headers.set("content-type", 'application/x-www-form-urlencoded; profile="application/json"');
+    const req = new Request(signed.url, { method: "POST", headers, body: await signed.text() });
+    await expect(parse(req)).resolves.toMatchObject({ type: "message.received", providerId: TWILIO_MESSAGE_SID });
+  });
+
+  test("verifies a body-free Twilio GET callback even when Content-Type is application/json", async () => {
+    const getUrl = `${URL_PUBLIC}?MessageSid=${TWILIO_MESSAGE_SID}&MessageStatus=delivered`;
+    const signature = await computeTwilioSignature({ authToken: AUTH_TOKEN, url: getUrl, params: [] });
+    const req = new Request(getUrl, {
+      method: "GET",
+      headers: { "content-type": "application/json", "x-twilio-signature": signature },
+    });
+    await expect(parse(req)).resolves.toMatchObject({ type: "message.delivered", providerId: TWILIO_MESSAGE_SID });
   });
 
   test("matches Twilio's published body hash example", async () => {

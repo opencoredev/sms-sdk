@@ -66,7 +66,7 @@ No provider account yet? Swap in `memory()` from `@opencoredev/sms-sdk/testing`.
 | [Telnyx](https://www.sms-sdk.com/providers/telnyx) | supported | yes | yes | Ed25519 |
 | [Plivo](https://www.sms-sdk.com/providers/plivo) | partial | yes | no | HMAC-SHA256 V2 |
 | [Vonage](https://www.sms-sdk.com/providers/vonage) | partial | no | no | HS256 JWT |
-| [Bandwidth](https://www.sms-sdk.com/providers/bandwidth) | partial | no | no | Basic credentials |
+| [Bandwidth](https://www.sms-sdk.com/providers/bandwidth) | partial | yes | no | Basic credentials |
 | [Sinch](https://www.sms-sdk.com/providers/sinch) | partial | no | yes | Basic or HMAC |
 
 Partial means part of the provider's behavior is undocumented, so fewer rejections can be recognized for fallback. [`PROVIDERS.md`](packages/sms-sdk/PROVIDERS.md) lists every provider fact the SDK relies on, its source, and what could not be confirmed. [Choose a provider](https://www.sms-sdk.com/providers/overview) has the full capability matrix.
@@ -87,6 +87,12 @@ const event = await parseSmsWebhook({
 ```
 
 See [Receive webhooks](https://www.sms-sdk.com/receiving/webhooks) for Next.js, Hono, and Bun handlers.
+
+## Batch sending, CLI, and MCP (0.2.0)
+
+- **Batch sending:** `sms.sendMany(messages, { concurrency, signal })` returns ordered `{ ok, index, result | error }` entries and defaults to sequential sends (`concurrency: 1`).
+- **CLI:** `npx @opencoredev/sms-sdk` ships `doctor`, `providers`, `send` (dry-run by default), `lookup`, `webhooks verify`, and `mcp`.
+- **MCP server:** `@opencoredev/sms-sdk/mcp` exposes `sms_capabilities`, `sms_estimate_segments`, `sms_validate`, `sms_get_message`, and dry-run-by-default `sms_send` over stdio or Streamable HTTP with zero dependencies.
 
 ## Documentation
 

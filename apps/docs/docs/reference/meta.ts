@@ -6,5 +6,5 @@ export default defineMeta({
   order: 8,
   display: "group",
   collapsed: true,
-  pages: ["create-sms-client", "send", "validate", "errors", "webhook-events", "testing", "idempotency-store", "adapter-contract", "doctor-cli", "changelog"],
+  pages: ["create-sms-client", "send", "validate", "errors", "webhook-events", "testing", "idempotency-store", "adapter-contract", "doctor-cli", "mcp", "changelog"],
 });

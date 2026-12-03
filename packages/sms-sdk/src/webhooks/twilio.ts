@@ -164,12 +164,13 @@ export async function parseTwilioWebhook(rawOptions: TwilioWebhookOptions): Prom
   const url = resolveSignedUrl(req, options, "twilio");
   const bodyHash = new URL(url).searchParams.get("bodySHA256");
   const contentType = readHeaderString(req.headers, "content-type", "twilio") ?? "";
-  const isJson = contentType.toLowerCase().includes("application/json");
-  const jsonMode = isJson && bodyHash !== null;
+  const mediaType = (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
+  const isJson = req.method.toUpperCase() !== "GET" && mediaType === "application/json";
+  const jsonMode = isJson && (bodyHash !== null || skip);
 
   // JSON signatures cover the URL alone, so the body is parsed only after the
   // signature and body hash pass. Form parameters are part of the signature.
-  const formParams = jsonMode ? [] : readFormParams(req, rawBody);
+  const formParams = isJson ? [] : readFormParams(req, rawBody);
 
   if (!skip) {
     if (!isRecord(options.credentials) || typeof options.credentials.authToken !== "string" || options.credentials.authToken.length === 0) {
@@ -179,7 +180,13 @@ export async function parseTwilioWebhook(rawOptions: TwilioWebhookOptions): Prom
     if (signature === null || signature.length === 0) {
       throw new WebhookSignatureError("Missing X-Twilio-Signature header.", { reason: "missing_signature", provider: "twilio" });
     }
-    if (jsonMode && !timingSafeEqual(await sha256Hex(rawBody), bodyHash.toLowerCase())) {
+    if (isJson && bodyHash === null) {
+      throw new WebhookSignatureError("Twilio JSON webhooks require a bodySHA256 query parameter.", {
+        reason: "body_hash_mismatch",
+        provider: "twilio",
+      });
+    }
+    if (jsonMode && bodyHash !== null && !timingSafeEqual(await sha256Hex(rawBody), bodyHash.toLowerCase())) {
       throw new WebhookSignatureError("Twilio bodySHA256 does not match the request body.", {
         reason: "body_hash_mismatch",
         provider: "twilio",
