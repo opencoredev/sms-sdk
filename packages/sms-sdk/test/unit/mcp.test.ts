@@ -2006,5 +2006,92 @@ describe("MCP round-2 hardening regressions", () => {
       expect(noCloseWritable.listenerCount("error")).toBe(0);
       expect(noCloseWritable.listenerCount("close")).toBe(0);
     }
+
+    // Idle clean destroy() followed by dispose() absorbs an error produced by async _destroy (with or without emitClose).
+    for (const emitClose of [true, false]) {
+      const cleanDestroyFails = new Writable({
+        emitClose,
+        write(_c, _e, cb) {
+          cb(null);
+        },
+        destroy(_err, cb) {
+          setTimeout(() => cb(Object.assign(new Error("async clean destroy failed"), { code: "EPIPE" })), 30);
+        },
+      });
+      const w = createStdioLineWriter(cleanDestroyFails);
+      cleanDestroyFails.destroy();
+      w.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(cleanDestroyFails.listenerCount("error")).toBe(0);
+      expect(cleanDestroyFails.listenerCount("close")).toBe(0);
+    }
+
+    // Idle clean destroy() with emitClose: false that finishes cleanly still releases listeners after teardown.
+    {
+      const cleanDestroyOk = new Writable({
+        emitClose: false,
+        write(_c, _e, cb) {
+          cb(null);
+        },
+        destroy(err, cb) {
+          setTimeout(() => cb(err), 30);
+        },
+      });
+      const w = createStdioLineWriter(cleanDestroyOk);
+      cleanDestroyOk.destroy();
+      w.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 70));
+      expect(cleanDestroyOk.listenerCount("error")).toBe(0);
+      expect(cleanDestroyOk.listenerCount("close")).toBe(0);
+    }
+
+    // Already-errored autoDestroy: false Writable releases listeners after one-turn fallback on dispose().
+    {
+      const alreadyErrored = new Writable({
+        autoDestroy: false,
+        write(_c, _e, cb) {
+          cb(new Error("earlier write error"));
+        },
+      });
+      const firstError = new Promise<void>((resolve) => {
+        alreadyErrored.once("error", () => resolve());
+      });
+      alreadyErrored.write("x", () => {});
+      await firstError;
+      const w = createStdioLineWriter(alreadyErrored);
+      w.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(alreadyErrored.listenerCount("error")).toBe(0);
+      expect(alreadyErrored.listenerCount("close")).toBe(0);
+    }
+
+    // Ending normally after disposing a backpressured autoDestroy: false writer does not spuriously invoke onError.
+    {
+      let releaseWrite!: () => void;
+      const normalEnd = new Writable({
+        highWaterMark: 1,
+        autoDestroy: false,
+        write(_c, _e, cb) {
+          releaseWrite = () => cb(null);
+        },
+      });
+      const observerCalls: Error[] = [];
+      const w = createStdioLineWriter(normalEnd, {
+        onError: (err) => {
+          observerCalls.push(err);
+        },
+      });
+      const pending = w("12345\n");
+      w.dispose();
+      await expect(pending).rejects.toThrow("disposed");
+      normalEnd.end();
+      releaseWrite();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(observerCalls).toEqual([]);
+      expect(w.error()).toBeUndefined();
+      expect(normalEnd.listenerCount("drain")).toBe(0);
+      expect(normalEnd.listenerCount("error")).toBe(0);
+      expect(normalEnd.listenerCount("close")).toBe(0);
+    }
   });
 });

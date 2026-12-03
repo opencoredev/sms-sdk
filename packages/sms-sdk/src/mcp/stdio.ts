@@ -143,40 +143,41 @@ export function createStdioLineWriter(
   let streamClosed = isWritableClosed(stream);
   let emittedClose = false;
   let streamErrorEventSeen = false;
-  let closedFallbackDone = false;
+  let oneTurnErrorFallbackDone = false;
+  let destructionRecheckSettled = false;
+  let sawDestructionInProgress = false;
   let listenersAttached = true;
   let outstandingCallbacks = 0;
   let pendingErrorEmissions = 0;
   let fallbackDetachTimer: ReturnType<typeof setTimeout> | undefined;
+  let destructionPollTimer: ReturnType<typeof setTimeout> | undefined;
   const pendingRejects = new Set<(error: Error) => void>();
 
-  const clearFallbackTimer = (): void => {
+  const clearTimers = (): void => {
     if (fallbackDetachTimer !== undefined) {
       clearTimeout(fallbackDetachTimer);
       fallbackDetachTimer = undefined;
     }
+    if (destructionPollTimer !== undefined) {
+      clearTimeout(destructionPollTimer);
+      destructionPollTimer = undefined;
+    }
   };
 
-  const hasPendingStreamError = (): boolean => {
-    if (streamErrorEventSeen || emittedClose) {
-      return false;
-    }
-    if (stream.errored === undefined || stream.errored === null) {
-      return false;
-    }
-    if (stream.closed !== true) {
-      return true;
-    }
-    return !closedFallbackDone;
-  };
+  const isDestroying = (): boolean => stream.destroyed === true && stream.closed === false;
 
-  const scheduleFallbackDetach = (): void => {
-    clearFallbackTimer();
+  const scheduleOneTurnFallback = (): void => {
+    if (fallbackDetachTimer !== undefined) {
+      clearTimeout(fallbackDetachTimer);
+    }
     fallbackDetachTimer = setTimeout(() => {
       fallbackDetachTimer = undefined;
       pendingErrorEmissions = 0;
-      if (stream.closed === true) {
-        closedFallbackDone = true;
+      if (!isDestroying()) {
+        oneTurnErrorFallbackDone = true;
+        if (sawDestructionInProgress) {
+          destructionRecheckSettled = true;
+        }
       }
       detachStreamListenersIfReady();
     }, 0);
@@ -184,24 +185,66 @@ export function createStdioLineWriter(
     (fallbackDetachTimer as { unref?: () => void }).unref?.();
   };
 
+  const scheduleDestructionRecheck = (): void => {
+    if (destructionPollTimer !== undefined) {
+      return;
+    }
+    destructionPollTimer = setTimeout(() => {
+      destructionPollTimer = undefined;
+      if (!disposed || !listenersAttached || emittedClose || streamErrorEventSeen) {
+        detachStreamListenersIfReady();
+        return;
+      }
+      if (isDestroying()) {
+        scheduleDestructionRecheck();
+        return;
+      }
+      // Destruction finished without emitting error or close yet; allow one turn
+      // for any queued nextTick error/close event before releasing listeners.
+      scheduleOneTurnFallback();
+    }, 10);
+    (destructionPollTimer as { unref?: () => void }).unref?.();
+  };
+
   const detachStreamListenersIfReady = (): void => {
     if (!disposed || !listenersAttached) {
       return;
     }
-    if (!emittedClose && (outstandingCallbacks > 0 || pendingErrorEmissions > 0 || hasPendingStreamError())) {
+    if (!emittedClose) {
+      if (outstandingCallbacks > 0) {
+        return;
+      }
+      if (pendingErrorEmissions > 0) {
+        if (fallbackDetachTimer === undefined) {
+          scheduleOneTurnFallback();
+        }
+        return;
+      }
+      if (isDestroying()) {
+        sawDestructionInProgress = true;
+        scheduleDestructionRecheck();
+        return;
+      }
+      if (sawDestructionInProgress && !streamErrorEventSeen && !destructionRecheckSettled) {
+        if (fallbackDetachTimer === undefined) {
+          scheduleOneTurnFallback();
+        }
+        return;
+      }
       if (
         stream.errored !== undefined &&
         stream.errored !== null &&
-        stream.closed === true &&
-        !closedFallbackDone &&
-        fallbackDetachTimer === undefined
+        !streamErrorEventSeen &&
+        !oneTurnErrorFallbackDone
       ) {
-        scheduleFallbackDetach();
+        if (fallbackDetachTimer === undefined) {
+          scheduleOneTurnFallback();
+        }
+        return;
       }
-      return;
     }
     listenersAttached = false;
-    clearFallbackTimer();
+    clearTimers();
     detachErrorListener(stream, onStreamError);
     detachCloseListener(stream, onStreamClose);
   };
@@ -229,9 +272,6 @@ export function createStdioLineWriter(
     streamErrorEventSeen = true;
     if (pendingErrorEmissions > 0) {
       pendingErrorEmissions -= 1;
-      if (pendingErrorEmissions === 0) {
-        clearFallbackTimer();
-      }
     }
     recordError(error);
     detachStreamListenersIfReady();
@@ -314,9 +354,9 @@ export function createStdioLineWriter(
             // Node frequently emits the matching stream "error" event on nextTick
             // or after async _destroy; hold the error listener across it.
             pendingErrorEmissions += 1;
-            scheduleFallbackDetach();
+            scheduleOneTurnFallback();
             finish(recordError(error));
-          } else if (!checkingBackpressure) {
+          } else if (!checkingBackpressure && !settled) {
             if (needDrain && !drained && (streamClosed || isWritableClosed(stream))) {
               streamClosed = true;
               finish(recordError(new Error("Writable stream closed before write completed.")));
