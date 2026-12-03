@@ -387,6 +387,27 @@ describe("sms.sendMany", () => {
     await expect(sms.sendMany([first], { signal: hostileSignal })).rejects.toBeInstanceOf(ConfigurationError);
     await expect(sms.send(first, { signal: hostileSignal })).rejects.toBeInstanceOf(ConfigurationError);
 
+    // A Proxy wrapping a real AbortSignal with a throwing `has` or delayed getter never leaks raw errors.
+    const hasThrowingSignal = new Proxy(new AbortController().signal, {
+      has() {
+        throw new Error("has trap");
+      },
+    });
+    await expect(sms.send(first, { signal: hasThrowingSignal })).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(sms.sendMany([first], { signal: hasThrowingSignal })).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(sms.getMessage("msg_1", { signal: hasThrowingSignal })).rejects.toBeInstanceOf(ConfigurationError);
+
+    let delayedReads = 0;
+    const delayedSignal = new Proxy(new AbortController().signal, {
+      get(target, key, receiver) {
+        if (++delayedReads > 3) {
+          throw new TypeError("delayed getter trap");
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    await expect(sms.sendMany([first], { signal: delayedSignal })).rejects.toBeInstanceOf(ConfigurationError);
+
     // Pre-aborted batch returns one SendAbortedError per item without invoking any input getters.
     const preAborted = new AbortController();
     preAborted.abort(new Error("already cancelled"));

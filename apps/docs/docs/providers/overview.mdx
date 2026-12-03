@@ -41,7 +41,9 @@ None of the providers documents send idempotency for SMS, so no adapter has nati
 
 ### Sending
 
-| Provider | MMS (`mediaUrls`) | Scheduling (`sendAt`) | Validity (`validityPeriodSec`) | Per-message `webhookUrl` |
+Maps to `mediaUrls`, `sendAt`, `validityPeriodSec`, and `webhookUrl` on `send()`.
+
+| Provider | MMS | Scheduling | Validity | Webhook URL |
 | --- | --- | --- | --- | --- |
 | Twilio | ✅ max 10 | ✅ Msg Service | 1 to 36,000 s | ✅ |
 | Telnyx | ✅ | ✅ | ❌ | ✅ |

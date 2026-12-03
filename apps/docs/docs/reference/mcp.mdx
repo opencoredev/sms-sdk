@@ -60,12 +60,12 @@ try {
 
 `createSmsMcpServer(client, options?)` accepts:
 
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `name` | `"sms-sdk"` | Reported as `serverInfo.name` in `initialize`. |
-| `version` | Package version | Reported as `serverInfo.version` in `initialize`. |
-| `instructions` | Built-in safety summary | Guidance returned to MCP clients in `initialize`. |
-| `allowLiveSend` | `false` | Allows `sms_send` to call `client.send()` when `confirmSend: true` is also set on the tool call. |
+| Option | Meaning |
+| --- | --- |
+| `name` | Reported as `serverInfo.name` in `initialize` (default `"sms-sdk"`). |
+| `version` | Reported as `serverInfo.version` in `initialize` (default: package version). |
+| `instructions` | Guidance returned to MCP clients in `initialize` (default: built-in safety summary). |
+| `allowLiveSend` | Enables `client.send()` when `confirmSend: true` is passed on the tool call (default `false`). |
 
 `createStdioLineWriter` wraps any Node or Bun writable stream with `"drain"` backpressure and stream `"error"` handling. `serveSmsMcpStdio` frames newline-delimited JSON-RPC messages, bounds message size (`maxMessageBytes`, default 1 MiB) and concurrency (`maxInFlight`, default 16; `maxQueued`, default 256), and honors `notifications/cancelled`.
 
@@ -117,13 +117,13 @@ export const POST = createSmsMcpHttpHandler(server, {
 
 ## Exposed tools
 
-| Tool | Mode | Purpose |
-| --- | --- | --- |
-| `sms_capabilities` | Read-only | List adapters, support status, and limits. |
-| `sms_estimate_segments` | Read-only | Estimate GSM-7/UCS-2 segments locally. |
-| `sms_validate` | Read-only | Run `client.validate(input)` offline. |
-| `sms_get_message` | Read-only | Query delivery status via `getMessage()`. |
-| `sms_send` | Dry-run default | Validate locally; live send requires `allowLiveSend` and `confirmSend: true`. |
+| Tool | Behavior |
+| --- | --- |
+| `sms_capabilities` | Read-only. Lists adapters, support status, and limits. |
+| `sms_estimate_segments` | Read-only. Estimates GSM-7/UCS-2 segments locally. |
+| `sms_validate` | Read-only. Runs `client.validate(input)` offline. |
+| `sms_get_message` | Read-only. Queries delivery status via `getMessage()`. |
+| `sms_send` | Dry-run by default. Validates locally; live send requires `allowLiveSend: true` and `confirmSend: true`. |
 
 Errors from `SmsError` subclasses serialize through `error.toJSON()`, preserving `code`, `retrySafe`, and redacted `attempts` without exposing credentials or message bodies.
 

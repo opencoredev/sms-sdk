@@ -1561,6 +1561,7 @@ function requireOptionalSignal(
       throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
     }
     if (
+      !("aborted" in value) ||
       Object.hasOwn(value, "aborted") ||
       Object.hasOwn(value, "reason") ||
       Object.hasOwn(value, "addEventListener") ||
@@ -1571,12 +1572,11 @@ function requireOptionalSignal(
     if (abortSignalAbortedGetter !== undefined) {
       abortSignalAbortedGetter.call(value);
       abortSignalReasonGetter?.call(value);
-      return value;
-    }
-    if (!(value instanceof AbortSignal)) {
+    } else if (!(value instanceof AbortSignal)) {
       throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
     }
-    return value;
+    // Detach from any caller Proxy by deriving a native AbortSignal when available.
+    return typeof AbortSignal.any === "function" ? AbortSignal.any([value]) : value;
   } catch {
     throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
   }
