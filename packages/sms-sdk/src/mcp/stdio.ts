@@ -706,10 +706,11 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     if (typeof rawChunk === "string") {
       let text = pendingHighSurrogate + rawChunk;
       pendingHighSurrogate = "";
+      let trailingHighSurrogate = "";
       if (text.length > 0) {
         const lastCode = text.charCodeAt(text.length - 1);
         if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-          pendingHighSurrogate = text.slice(-1);
+          trailingHighSurrogate = text.slice(-1);
           text = text.slice(0, -1);
         }
       }
@@ -726,9 +727,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
           await processBytes(encoder.encode(text), false);
         }
       }
-      if (discarding) {
-        pendingHighSurrogate = "";
-      }
+      pendingHighSurrogate = discarding ? "" : trailingHighSurrogate;
     } else {
       if (pendingHighSurrogate.length > 0) {
         pendingHighSurrogate = "";

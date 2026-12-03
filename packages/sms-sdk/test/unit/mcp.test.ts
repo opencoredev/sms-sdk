@@ -1461,5 +1461,56 @@ describe("MCP round-2 hardening regressions", () => {
       { jsonrpc: "2.0", id: "first", result: {} },
       { jsonrpc: "2.0", id: "second", result: {} },
     ]);
+
+    // 3. Multi-line string chunk ending halfway through an emoji preserves earlier lines and rejoins the split pair.
+    const line1 = `${JSON.stringify({ jsonrpc: "2.0", id: "first", method: "ping" })}\n`;
+    const line2 = `${JSON.stringify({ jsonrpc: "2.0", id: "second-🙂", method: "ping" })}\n`;
+    const splitAt = line2.indexOf("🙂") + 1;
+    const multiCases: Array<readonly [readonly (string | Uint8Array)[], readonly unknown[]]> = [
+      [
+        [line1 + line2.slice(0, splitAt), line2.slice(splitAt)],
+        [
+          { jsonrpc: "2.0", id: "first", result: {} },
+          { jsonrpc: "2.0", id: "second-🙂", result: {} },
+        ],
+      ],
+      [
+        [line1 + "\ud83d"],
+        [
+          { jsonrpc: "2.0", id: "first", result: {} },
+          { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
+        ],
+      ],
+      [
+        [line1 + "\ud83d", new TextEncoder().encode(`${JSON.stringify({ jsonrpc: "2.0", id: "third", method: "ping" })}\n`)],
+        [
+          { jsonrpc: "2.0", id: "first", result: {} },
+          { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
+        ],
+      ],
+      [
+        [line1 + line2.slice(0, splitAt), "\n"],
+        [
+          { jsonrpc: "2.0", id: "first", result: {} },
+          { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
+        ],
+      ],
+      [
+        [line2.slice(0, splitAt), "", line2.slice(splitAt)],
+        [{ jsonrpc: "2.0", id: "second-🙂", result: {} }],
+      ],
+    ];
+    for (const [chunks, expectedReplies] of multiCases) {
+      const actual: unknown[] = [];
+      await serveSmsMcpStdio(server, {
+        input: (async function* () {
+          for (const chunk of chunks) yield chunk;
+        })(),
+        write: (line) => {
+          actual.push(JSON.parse(line));
+        },
+      });
+      expect(actual).toEqual([...expectedReplies]);
+    }
   });
 });
