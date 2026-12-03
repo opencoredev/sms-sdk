@@ -322,6 +322,27 @@ describe("sms.sendMany", () => {
     expect(settledRevoked.map((entry) => entry.ok)).toEqual([true, false, true]);
     expect(settledRevoked[1]?.ok === false && settledRevoked[1].error instanceof InvalidMessageError).toBe(true);
     expect(isSmsError(revokedThrow.proxy)).toBe(false);
+    // Stateful or wrapping Proxies must never spoof isSmsError() or trigger traps.
+    let protoReads = 0;
+    const statefulProxy = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          protoReads += 1;
+          if (protoReads === 1) return ConfigurationError.prototype;
+          throw new Error("second prototype lookup");
+        },
+      },
+    );
+    const wrappedReal = new Proxy(new ConfigurationError("real"), {
+      get() {
+        throw new Error("throwing property trap");
+      },
+    });
+    expect(isSmsError(statefulProxy)).toBe(false);
+    expect(protoReads).toBe(0);
+    expect(isSmsError(wrappedReal)).toBe(false);
+    expect(isSmsError(new ConfigurationError("real"))).toBe(true);
 
     // Pre-aborted batch returns one SendAbortedError per item without invoking any input getters.
     const preAborted = new AbortController();

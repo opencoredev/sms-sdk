@@ -273,6 +273,8 @@ for (const item of settled) {
     } else {
       console.error(item.index, item.error.code, "retrySafe:", item.error.retrySafe);
     }
+  } else {
+    console.error(item.index, "unexpected non-SMS error");
   }
 }
 ```

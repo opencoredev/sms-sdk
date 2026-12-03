@@ -261,6 +261,8 @@ type SmsErrorOptions = {
   readonly cause?: unknown;
 };
 
+const SMS_ERROR_INSTANCES = new WeakSet<object>();
+
 /**
  * Base class for every error this SDK throws.
  *
@@ -287,6 +289,7 @@ export class SmsError extends Error {
     this.retrySafe = options.retrySafe;
     this.attempts = options.attempts ?? [];
     this.provider = options.provider;
+    SMS_ERROR_INSTANCES.add(this);
   }
 
   /** Redacted, log-safe representation. */
@@ -701,11 +704,7 @@ export function isFallbackEligible(category: RejectionCategory): boolean {
   }
 }
 
-/** Type guard for any error thrown by this SDK. Safe on arbitrary values, including revoked Proxies. */
+/** Type guard for any error thrown by this SDK. Safe on arbitrary values, including Proxies. */
 export function isSmsError(error: unknown): error is SmsError {
-  try {
-    return error instanceof SmsError;
-  } catch {
-    return false;
-  }
+  return typeof error === "object" && error !== null && SMS_ERROR_INSTANCES.has(error);
 }
