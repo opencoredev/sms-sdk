@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import * as root from "../../src/index.js";
+import { SDK_VERSION } from "../../src/version.js";
 import * as encoding from "../../src/core/encoding.js";
 import * as twilio from "../../src/providers/twilio.js";
 import * as telnyx from "../../src/providers/telnyx.js";
@@ -36,5 +39,12 @@ describe("public exports", () => {
     expect(typeof mcp.createStdioLineWriter).toBe("function");
     expect(typeof mcp.serveSmsMcpStdio).toBe("function");
     expect(typeof mcp.createSmsMcpHttpHandler).toBe("function");
+  });
+
+  test("SDK_VERSION stays synced with package.json", () => {
+    const pkg = JSON.parse(readFileSync(resolve(import.meta.dir, "../../package.json"), "utf8")) as {
+      version: string;
+    };
+    expect(SDK_VERSION).toBe(pkg.version);
   });
 });

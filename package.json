@@ -16,10 +16,10 @@
     "dev": "bun run --cwd apps/docs dev",
     "build": "bun run --cwd packages/sms-sdk build && bun run --cwd apps/docs build",
     "test": "bun run --cwd packages/sms-sdk test && bun run --cwd apps/docs test",
-    "lint": "oxlint --disable-nested-config --deny-warnings packages/sms-sdk apps/docs/scripts",
+    "lint": "oxlint --disable-nested-config --deny-warnings packages/sms-sdk apps/docs/scripts scripts",
     "typecheck": "bun run --cwd packages/sms-sdk check-types",
     "changeset": "changeset",
-    "version-packages": "changeset version && bun install --lockfile-only",
+    "version-packages": "changeset version && bun scripts/sync-sdk-version.ts && bun install --lockfile-only",
     "release": "changeset publish"
   },
   "overrides": {

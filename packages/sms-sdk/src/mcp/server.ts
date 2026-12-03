@@ -3,6 +3,7 @@ import { estimateSegments } from "../core/encoding.js";
 import { ConfigurationError, isSmsError } from "../core/errors.js";
 import { isPlainObject, isRecord } from "../core/http.js";
 import type { SmsClient, SmsSendInput } from "../core/types.js";
+import { SDK_VERSION } from "../version.js";
 
 /** Supported MCP protocol versions, newest first. */
 export const SUPPORTED_MCP_PROTOCOL_VERSIONS = Object.freeze(["2025-06-18", "2025-03-26", "2024-11-05"] as const);
@@ -42,7 +43,7 @@ export type SmsMcpRequestContext = {
 export type SmsMcpServerOptions = {
   /** Reported as `serverInfo.name`. Default `"sms-sdk"`. */
   readonly name?: string;
-  /** Reported as `serverInfo.version`. Default `"0.2.0"`. */
+  /** Reported as `serverInfo.version`. Default: the package version. */
   readonly version?: string;
   /** Optional guidance sent to MCP clients during `initialize`. */
   readonly instructions?: string;
@@ -617,7 +618,7 @@ export function createSmsMcpServer(
   }
 
   const serverName = options.name ?? "sms-sdk";
-  const serverVersion = options.version ?? "0.2.0";
+  const serverVersion = options.version ?? SDK_VERSION;
   const instructions = options.instructions ?? DEFAULT_INSTRUCTIONS;
   const allowLiveSend = options.allowLiveSend ?? false;
 
