@@ -58,7 +58,7 @@ export const POST = createSmsMcpHttpHandler(server, {
 });
 ```
 
-`createSmsMcpHttpHandler` requires an `authorize` callback that runs before reading the request body, rejects unlisted `Origin` headers with `403` to block DNS rebinding, enforces `POST` (`405`), `application/json` (`415`), and a 1 MiB body limit (`413`), and answers JSON or `text/event-stream` according to `Accept`.
+`createSmsMcpHttpHandler` requires an `authorize` callback that runs before reading the request body, rejects unlisted `Origin` headers with `403` to block DNS rebinding (browser clients on another origin still need CORS headers in your hosting router), enforces `POST` (`405`), `application/json` (`415`), `Accept` negotiation (`406`), and a 1 MiB body limit (`413`), rejects JSON-RPC batches on `MCP-Protocol-Version: 2025-06-18` (`400`), and answers JSON or `text/event-stream` according to `Accept`.
 
 ## Exposed tools
 

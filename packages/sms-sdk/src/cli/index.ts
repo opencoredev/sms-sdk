@@ -2,12 +2,14 @@ import type { SmsAdapter, SmsFrom } from "../core/adapters.js";
 import { createSmsClient } from "../core/client.js";
 import { isE164, maskPhoneNumber } from "../core/e164.js";
 import { estimateSegments } from "../core/encoding.js";
-import { isSmsError } from "../core/errors.js";
+import { isSmsError, WebhookPayloadError } from "../core/errors.js";
+import { MAX_RESPONSE_BYTES } from "../core/http.js";
 import type { SmsSendInput } from "../core/types.js";
 import { createSmsMcpServer, serveSmsMcpStdio } from "../mcp/index.js";
 import { parseSmsWebhooks, type ParseSmsWebhookOptions } from "../webhooks/index.js";
 import {
   adapterFromEnv,
+  catalogEntryForEnv,
   configuredSender,
   DOCTOR_PROVIDERS,
   isDoctorProvider,
@@ -21,7 +23,7 @@ import { runDoctor, type DoctorExitCode, type DoctorIo, type DoctorOptions } fro
 /** IO callbacks for {@link runCli}. */
 export type CliIo = DoctorIo & {
   /** Raw stdout writer used by stdio transports like `sms-sdk mcp` (no trailing newline added). */
-  readonly writeRaw?: (chunk: string) => void;
+  readonly writeRaw?: (chunk: string) => void | Promise<void>;
 };
 
 /** Options for {@link runCli}. */
@@ -56,12 +58,13 @@ Validates configuration and message locally by default (dry run, no network call
 Options:
   --adapter <name>           Provider to use (required)
   --to <+E164>               Recipient phone number in E.164 (required)
-  --body <text>              Message text (required unless --media is given)
+  --body <text>              Message text (required unless --media is given; use --body=... for text starting with --)
   --from <sender>            Sender override (default: configured sender from env)
   --media <url>              MMS media URL (repeatable)
   --idempotency-key <key>    Logical idempotency key (1-255 characters)
   --webhook-url <url>        Per-message status webhook URL
   --validity-period <sec>    Delivery validity period in seconds
+  --vonage-auth <basic|jwt>  Override Vonage auth mode when both Basic and JWT env vars are set
   --live                     Send one real, billable message. Requires --confirm-to
                              and --confirm-from matching the recipient and sender
   --confirm-to <+E164>       Must equal --to when --live is set
@@ -74,10 +77,11 @@ const LOOKUP_USAGE = `Usage: sms-sdk lookup --adapter <${DOCTOR_PROVIDERS.join("
 Looks up one sent message's delivery status with the provider (read-only).
 
 Options:
-  --adapter <name>   Provider to query (required)
-  --id <providerId>  Provider message ID returned by send() or a webhook (required)
-  --json             Print machine-readable JSON
-  --help             Show this help`;
+  --adapter <name>           Provider to query (required)
+  --id <providerId>          Provider message ID returned by send() or a webhook (required)
+  --vonage-auth <basic|jwt>  Override Vonage auth mode when both Basic and JWT env vars are set
+  --json                     Print machine-readable JSON
+  --help                     Show this help`;
 
 const WEBHOOKS_USAGE = `Usage: sms-sdk webhooks verify --provider <${DOCTOR_PROVIDERS.join("|")}> [options]
 
@@ -87,7 +91,7 @@ Options:
   --provider <name>          Provider parser to run (required)
   --url <url>                Request URL (default: https://example.com/webhooks/sms)
   --method <POST|GET>        HTTP method (default: POST)
-  --body <text|->            Raw request body, or "-" to read from stdin
+  --body <text|->            Raw request body (use --body=... for text starting with --), or "-" for stdin
   --header <name:value>      HTTP header (repeatable)
   --public-url <url>         Public webhook URL for Twilio/Plivo behind a proxy
   --trust-proxy              Honor X-Forwarded-Proto/Host when resolving signed URL
@@ -110,6 +114,28 @@ Options:
   --allow-live-send    Allow sms_send to send billable messages when confirmSend: true
                        (default: dry-run preview only)
   --help               Show this help`;
+
+const HTTP_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+function splitFlagToken(token: string): { readonly flag: string; readonly inlineValue: string | undefined } {
+  const eq = token.indexOf("=");
+  if (eq > 0 && token.startsWith("--")) {
+    return { flag: token.slice(0, eq), inlineValue: token.slice(eq + 1) };
+  }
+  return { flag: token, inlineValue: undefined };
+}
+
+function parseHttpUrl(value: string, flagName: string): { readonly ok: true; readonly url: string } | { readonly ok: false; readonly message: string } {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return { ok: false, message: `${flagName} must be an absolute http or https URL` };
+    }
+    return { ok: true, url: value };
+  } catch {
+    return { ok: false, message: `${flagName} must be an absolute http or https URL` };
+  }
+}
 
 /** Dispatches `sms-sdk <command>`. */
 export async function runCli(options: CliOptions): Promise<DoctorExitCode> {
@@ -155,16 +181,19 @@ function runProviders(argv: readonly string[], options: CliOptions): DoctorExitC
     return 2;
   }
 
-  const rows = PROVIDER_CATALOG.map((entry) => ({
-    name: entry.name,
-    support: entry.support.status,
-    configured: isProviderEnvConfigured(entry.name, options.env),
-    capabilities: entry.capabilities,
-    messageLookup: entry.messageLookup,
-    webhookAuth: entry.webhookAuth,
-    requiredEnv: entry.requiredEnv,
-    optionalEnv: entry.optionalEnv,
-  }));
+  const rows = PROVIDER_CATALOG.map((baseEntry) => {
+    const entry = catalogEntryForEnv(baseEntry, options.env);
+    return {
+      name: entry.name,
+      support: entry.support.status,
+      configured: isProviderEnvConfigured(entry.name, options.env),
+      capabilities: entry.capabilities,
+      messageLookup: entry.messageLookup,
+      webhookAuth: entry.webhookAuth,
+      requiredEnv: entry.requiredEnv,
+      optionalEnv: entry.optionalEnv,
+    };
+  });
 
   if (json) {
     options.io.stdout(JSON.stringify(rows, null, 2));
@@ -206,41 +235,53 @@ async function runSend(argv: readonly string[], options: CliOptions): Promise<Do
     "--idempotency-key",
     "--webhook-url",
     "--validity-period",
+    "--vonage-auth",
     "--confirm-to",
     "--confirm-from",
   ]);
 
   for (let i = 0; i < argv.length; i += 1) {
-    const flag = argv[i];
-    if (flag === "--help" || flag === "-h") {
+    const token = argv[i];
+    if (token === undefined) {
+      break;
+    }
+    if (token === "--help" || token === "-h") {
       options.io.stdout(SEND_USAGE);
       return 0;
     }
-    if (flag === "--live") {
+    if (token === "--live") {
       live = true;
       continue;
     }
-    if (flag === "--json") {
+    if (token === "--json") {
       json = true;
       continue;
     }
-    if (flag === undefined || !valueFlags.has(flag)) {
-      options.io.stderr(`error: unknown option "${String(flag)}"`);
+    const { flag, inlineValue } = splitFlagToken(token);
+    if (!valueFlags.has(flag)) {
+      options.io.stderr(`error: unknown option "${flag}"`);
       options.io.stderr(SEND_USAGE);
       return 2;
     }
-    const next = argv[i + 1];
-    if (next === undefined || (flag !== "--body" && next.startsWith("--"))) {
-      options.io.stderr(`error: ${flag} needs a value`);
-      options.io.stderr(SEND_USAGE);
-      return 2;
+    let value: string;
+    if (inlineValue !== undefined) {
+      value = inlineValue;
+    } else {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("--")) {
+        const hint = flag === "--body" ? " (use --body=... for text starting with --)" : "";
+        options.io.stderr(`error: ${flag} needs a value${hint}`);
+        options.io.stderr(SEND_USAGE);
+        return 2;
+      }
+      value = next;
+      i += 1;
     }
     if (flag === "--media") {
-      mediaUrls.push(next);
+      mediaUrls.push(value);
     } else {
-      values.set(flag, next);
+      values.set(flag, value);
     }
-    i += 1;
   }
 
   const adapterName = values.get("--adapter");
@@ -267,16 +308,31 @@ async function runSend(argv: readonly string[], options: CliOptions): Promise<Do
   let validityPeriodSec: number | undefined;
   const rawValidity = values.get("--validity-period");
   if (rawValidity !== undefined) {
-    if (!/^\d+$/.test(rawValidity)) {
+    if (!/^[1-9]\d*$/.test(rawValidity)) {
       options.io.stderr("error: --validity-period must be a positive integer");
       return 2;
     }
     validityPeriodSec = Number(rawValidity);
   }
 
+  const rawVonageAuth = values.get("--vonage-auth");
+  let vonageAuth: "basic" | "jwt" | undefined;
+  if (rawVonageAuth !== undefined) {
+    if (rawVonageAuth !== "basic" && rawVonageAuth !== "jwt") {
+      options.io.stderr("error: --vonage-auth must be basic or jwt");
+      return 2;
+    }
+    vonageAuth = rawVonageAuth;
+  }
+
   let adapter: SmsAdapter;
   try {
-    adapter = adapterFromEnv(adapterName, options.env, options.fetch);
+    adapter = adapterFromEnv(
+      adapterName,
+      options.env,
+      options.fetch,
+      vonageAuth === undefined ? undefined : { vonageAuth },
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (json) {
@@ -307,6 +363,18 @@ async function runSend(argv: readonly string[], options: CliOptions): Promise<Do
 
   const validation = sms.validate(input);
   const preview = estimateSegments(body);
+  // Omit raw body characters (`nonGsmCharacters`) from CLI JSON diagnostics.
+  const safeValidation = {
+    supported: validation.supported,
+    encoding: validation.encoding,
+    units: validation.units,
+    segments: validation.segments,
+    unitsPerSegment: validation.unitsPerSegment,
+    nonGsmCharacterCount: validation.nonGsmCharacters.length,
+    issues: validation.issues,
+    adapterCandidates: validation.adapterCandidates,
+    providerOptionsFor: validation.providerOptionsFor,
+  };
 
   if (!live) {
     if (json) {
@@ -316,7 +384,7 @@ async function runSend(argv: readonly string[], options: CliOptions): Promise<Do
             ok: validation.supported && validation.issues.length === 0,
             dryRun: true,
             adapter: adapterName,
-            validation,
+            validation: safeValidation,
           },
           null,
           2,
@@ -342,7 +410,9 @@ async function runSend(argv: readonly string[], options: CliOptions): Promise<Do
 
   if (!validation.supported || validation.issues.length > 0 || senderText === undefined) {
     if (json) {
-      options.io.stdout(JSON.stringify({ ok: false, dryRun: true, adapter: adapterName, validation }, null, 2));
+      options.io.stdout(
+        JSON.stringify({ ok: false, dryRun: true, adapter: adapterName, validation: safeValidation }, null, 2),
+      );
     } else {
       for (const issue of validation.issues) {
         options.io.stderr(`[fail] ${issue.field}: ${issue.message}`);
@@ -357,7 +427,7 @@ async function runSend(argv: readonly string[], options: CliOptions): Promise<Do
     return 2;
   }
   if (values.get("--confirm-from") !== senderText) {
-    options.io.stderr(`Live send needs --confirm-from ${senderText} (the sender that will be used).`);
+    options.io.stderr(`Live send needs --confirm-from matching the sender in use (expected ${displaySender(senderText)}).`);
     return 2;
   }
 
@@ -390,29 +460,39 @@ async function runLookup(argv: readonly string[], options: CliOptions): Promise<
   const values = new Map<string, string>();
   let json = false;
 
+  const valueFlags = new Set(["--adapter", "--id", "--vonage-auth"]);
+
   for (let i = 0; i < argv.length; i += 1) {
-    const flag = argv[i];
-    if (flag === "--help" || flag === "-h") {
+    const token = argv[i];
+    if (token === undefined) {
+      break;
+    }
+    if (token === "--help" || token === "-h") {
       options.io.stdout(LOOKUP_USAGE);
       return 0;
     }
-    if (flag === "--json") {
+    if (token === "--json") {
       json = true;
       continue;
     }
-    if (flag !== "--adapter" && flag !== "--id") {
-      options.io.stderr(`error: unknown option "${String(flag)}"`);
+    const { flag, inlineValue } = splitFlagToken(token);
+    if (!valueFlags.has(flag)) {
+      options.io.stderr(`error: unknown option "${flag}"`);
       options.io.stderr(LOOKUP_USAGE);
       return 2;
     }
-    const next = argv[i + 1];
-    if (next === undefined || next.startsWith("--")) {
-      options.io.stderr(`error: ${flag} needs a value`);
-      options.io.stderr(LOOKUP_USAGE);
-      return 2;
+    if (inlineValue !== undefined) {
+      values.set(flag, inlineValue);
+    } else {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("--")) {
+        options.io.stderr(`error: ${flag} needs a value`);
+        options.io.stderr(LOOKUP_USAGE);
+        return 2;
+      }
+      values.set(flag, next);
+      i += 1;
     }
-    values.set(flag, next);
-    i += 1;
   }
 
   const adapterName = values.get("--adapter");
@@ -428,8 +508,23 @@ async function runLookup(argv: readonly string[], options: CliOptions): Promise<
     return 2;
   }
 
+  const rawVonageAuth = values.get("--vonage-auth");
+  let vonageAuth: "basic" | "jwt" | undefined;
+  if (rawVonageAuth !== undefined) {
+    if (rawVonageAuth !== "basic" && rawVonageAuth !== "jwt") {
+      options.io.stderr("error: --vonage-auth must be basic or jwt");
+      return 2;
+    }
+    vonageAuth = rawVonageAuth;
+  }
+
   try {
-    const adapter = adapterFromEnv(adapterName, options.env, options.fetch);
+    const adapter = adapterFromEnv(
+      adapterName,
+      options.env,
+      options.fetch,
+      vonageAuth === undefined ? undefined : { vonageAuth },
+    );
     const sms = createSmsClient({ adapters: [adapter] });
     const status = await sms.getMessage(providerId, { adapter: adapterName });
     if (json) {
@@ -462,13 +557,42 @@ async function runLookup(argv: readonly string[], options: CliOptions): Promise<
   }
 }
 
-async function readStreamText(stream: AsyncIterable<Uint8Array | string>): Promise<string> {
+/** Reads at most `maxBytes` UTF-8 bytes from stdin and closes the iterator early if exceeded. */
+async function readBoundedStreamText(
+  stream: AsyncIterable<Uint8Array | string>,
+  maxBytes: number,
+): Promise<string | undefined> {
+  const encoder = new TextEncoder();
   const decoder = new TextDecoder();
+  const iterator = stream[Symbol.asyncIterator]();
+  let total = 0;
   let out = "";
-  for await (const chunk of stream) {
-    out += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+  let exceeded = false;
+  try {
+    for (;;) {
+      const step = await iterator.next();
+      if (step.done) {
+        break;
+      }
+      const chunk = step.value;
+      const chunkBytes = typeof chunk === "string" ? encoder.encode(chunk).byteLength : chunk.byteLength;
+      total += chunkBytes;
+      if (total > maxBytes) {
+        exceeded = true;
+        return undefined;
+      }
+      out += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+    }
+    return out + decoder.decode();
+  } finally {
+    if (exceeded && typeof iterator.return === "function") {
+      try {
+        await iterator.return();
+      } catch {
+        // Ignore cleanup errors once oversized input is rejected.
+      }
+    }
   }
-  return out + decoder.decode();
 }
 
 async function runWebhooks(argv: readonly string[], options: CliOptions): Promise<DoctorExitCode> {
@@ -484,7 +608,7 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
   }
 
   const values = new Map<string, string>();
-  const headers = new Headers();
+  const rawHeaders: Array<readonly [string, string]> = [];
   let trustProxy = false;
   let json = false;
 
@@ -505,41 +629,58 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
   ]);
 
   for (let i = 0; i < rest.length; i += 1) {
-    const flag = rest[i];
-    if (flag === "--help" || flag === "-h") {
+    const token = rest[i];
+    if (token === undefined) {
+      break;
+    }
+    if (token === "--help" || token === "-h") {
       options.io.stdout(WEBHOOKS_USAGE);
       return 0;
     }
-    if (flag === "--trust-proxy") {
+    if (token === "--trust-proxy") {
       trustProxy = true;
       continue;
     }
-    if (flag === "--json") {
+    if (token === "--json") {
       json = true;
       continue;
     }
-    if (flag === undefined || !valueFlags.has(flag)) {
-      options.io.stderr(`error: unknown option "${String(flag)}"`);
+    const { flag, inlineValue } = splitFlagToken(token);
+    if (!valueFlags.has(flag)) {
+      options.io.stderr(`error: unknown option "${flag}"`);
       options.io.stderr(WEBHOOKS_USAGE);
       return 2;
     }
-    const next = rest[i + 1];
-    if (next === undefined || (flag !== "--body" && next.startsWith("--"))) {
-      options.io.stderr(`error: ${flag} needs a value`);
-      options.io.stderr(WEBHOOKS_USAGE);
-      return 2;
-    }
-    if (flag === "--header") {
-      const colon = next.indexOf(":");
-      if (colon <= 0) {
-        options.io.stderr(`error: --header must be in "Name: value" format`);
+    let value: string;
+    if (inlineValue !== undefined) {
+      value = inlineValue;
+    } else {
+      const next = rest[i + 1];
+      if (next === undefined || next.startsWith("--")) {
+        const hint = flag === "--body" ? " (use --body=... for text starting with --)" : "";
+        options.io.stderr(`error: ${flag} needs a value${hint}`);
+        options.io.stderr(WEBHOOKS_USAGE);
         return 2;
       }
-      headers.append(next.slice(0, colon).trim(), next.slice(colon + 1).trim());
-    } else {
-      values.set(flag, next);
+      value = next;
+      i += 1;
     }
-    i += 1;
+    if (flag === "--header") {
+      const colon = value.indexOf(":");
+      if (colon <= 0) {
+        options.io.stderr('error: --header must be in "Name: value" format');
+        return 2;
+      }
+      const headerName = value.slice(0, colon).trim();
+      const headerValue = value.slice(colon + 1).trim();
+      if (!HTTP_HEADER_NAME.test(headerName) || /[\r\n\0]/.test(headerValue)) {
+        options.io.stderr("error: --header contains an invalid HTTP header name or value");
+        return 2;
+      }
+      rawHeaders.push([headerName, headerValue]);
+    } else {
+      values.set(flag, value);
+    }
   }
 
   const provider = values.get("--provider");
@@ -549,20 +690,28 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
     return 2;
   }
 
-  const url = values.get("--url") ?? "https://example.com/webhooks/sms";
+  const urlRaw = values.get("--url") ?? "https://example.com/webhooks/sms";
+  const parsedUrl = parseHttpUrl(urlRaw, "--url");
+  if (!parsedUrl.ok) {
+    options.io.stderr(`error: ${parsedUrl.message}`);
+    return 2;
+  }
+
+  const publicUrlRaw = values.get("--public-url");
+  let publicUrl: string | undefined;
+  if (publicUrlRaw !== undefined) {
+    const parsedPublicUrl = parseHttpUrl(publicUrlRaw, "--public-url");
+    if (!parsedPublicUrl.ok) {
+      options.io.stderr(`error: ${parsedPublicUrl.message}`);
+      return 2;
+    }
+    publicUrl = parsedPublicUrl.url;
+  }
+
   const method = (values.get("--method") ?? "POST").toUpperCase();
   if (method !== "POST" && method !== "GET") {
     options.io.stderr("error: --method must be POST or GET");
     return 2;
-  }
-
-  let body = values.get("--body");
-  if (body === "-") {
-    if (options.stdin === undefined) {
-      options.io.stderr("error: --body - requires stdin input");
-      return 2;
-    }
-    body = await readStreamText(options.stdin);
   }
 
   let toleranceSec: number | undefined;
@@ -576,12 +725,49 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
     toleranceSec = parsed;
   }
 
-  const publicUrl = values.get("--public-url");
-  const request = new Request(url, {
-    method,
-    headers,
-    ...(method === "GET" ? {} : { body: body ?? "" }),
-  });
+  const headers = new Headers();
+  try {
+    for (const [name, value] of rawHeaders) {
+      headers.append(name, value);
+    }
+  } catch {
+    options.io.stderr("error: --header contains an invalid HTTP header name or value");
+    return 2;
+  }
+
+  let body = values.get("--body");
+  if (body === "-") {
+    if (options.stdin === undefined) {
+      options.io.stderr("error: --body - requires stdin input");
+      return 2;
+    }
+    const streamed = await readBoundedStreamText(options.stdin, MAX_RESPONSE_BYTES);
+    if (streamed === undefined) {
+      const sizeError = new WebhookPayloadError(
+        `The ${provider} webhook body exceeded ${MAX_RESPONSE_BYTES} bytes.`,
+        { provider, reason: "body_too_large" },
+      );
+      if (json) {
+        options.io.stdout(JSON.stringify({ ok: false, error: sizeError.toJSON() }, null, 2));
+      } else {
+        options.io.stderr(`[fail] ${sizeError.code}: ${sizeError.message}`);
+      }
+      return 1;
+    }
+    body = streamed;
+  }
+
+  let request: Request;
+  try {
+    request = new Request(parsedUrl.url, {
+      method,
+      headers,
+      ...(method === "GET" ? {} : { body: body ?? "" }),
+    });
+  } catch {
+    options.io.stderr("error: could not build HTTP request from --url and --header options");
+    return 2;
+  }
 
   const envValue = (key: string): string => options.env[key] ?? "";
   let parseOptions: ParseSmsWebhookOptions;
@@ -687,17 +873,21 @@ async function runMcp(argv: readonly string[], options: CliOptions): Promise<Doc
   let allowLiveSend = false;
 
   for (let i = 0; i < argv.length; i += 1) {
-    const flag = argv[i];
-    if (flag === "--help" || flag === "-h") {
+    const token = argv[i];
+    if (token === undefined) {
+      break;
+    }
+    if (token === "--help" || token === "-h") {
       options.io.stdout(MCP_USAGE);
       return 0;
     }
-    if (flag === "--allow-live-send") {
+    if (token === "--allow-live-send") {
       allowLiveSend = true;
       continue;
     }
+    const { flag, inlineValue } = splitFlagToken(token);
     if (flag === "--adapter") {
-      const next = argv[i + 1];
+      const next = inlineValue ?? argv[i + 1];
       if (!isDoctorProvider(next)) {
         options.io.stderr(`error: --adapter must be one of ${DOCTOR_PROVIDERS.join(", ")}`);
         options.io.stderr(MCP_USAGE);
@@ -706,10 +896,12 @@ async function runMcp(argv: readonly string[], options: CliOptions): Promise<Doc
       if (!requested.includes(next)) {
         requested.push(next);
       }
-      i += 1;
+      if (inlineValue === undefined) {
+        i += 1;
+      }
       continue;
     }
-    options.io.stderr(`error: unknown option "${String(flag)}"`);
+    options.io.stderr(`error: unknown option "${flag}"`);
     options.io.stderr(MCP_USAGE);
     return 2;
   }
@@ -747,7 +939,11 @@ async function runMcp(argv: readonly string[], options: CliOptions): Promise<Doc
 
   const sms = createSmsClient({ adapters: [first, ...adapters.slice(1)] });
   const server = createSmsMcpServer(sms, { allowLiveSend });
-  const write = options.io.writeRaw ?? ((chunk: string) => options.io.stdout(chunk.replace(/\n$/, "")));
+  const write =
+    options.io.writeRaw ??
+    ((chunk: string) => {
+      options.io.stdout(chunk.replace(/\n$/, ""));
+    });
   await serveSmsMcpStdio(server, { input: options.stdin, write });
   return 0;
 }

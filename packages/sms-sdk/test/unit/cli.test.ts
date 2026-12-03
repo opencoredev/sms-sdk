@@ -33,7 +33,9 @@ async function cli(
     io: {
       stdout: (line) => out.push(line),
       stderr: (line) => err.push(line),
-      writeRaw: (chunk) => out.push(chunk.replace(/\n$/, "")),
+      writeRaw: (chunk) => {
+        out.push(chunk.replace(/\n$/, ""));
+      },
     },
   });
   return { code, out: out.join("\n"), err: err.join("\n"), calls: mock.calls.length };
@@ -286,5 +288,114 @@ describe("sms-sdk root dispatch", () => {
     const unknown = await cli(["bogus"]);
     expect(unknown.code).toBe(2);
     expect(unknown.err).toContain('unknown command "bogus"');
+  });
+});
+
+describe("sms-sdk CLI hardening", () => {
+  test("rejects --body followed by another flag and supports --body=... for flag-like text", async () => {
+    const flagAsBody = await cli(
+      [
+        "send",
+        "--adapter",
+        "twilio",
+        "--to",
+        "+14155550123",
+        "--live",
+        "--confirm-to",
+        "+14155550123",
+        "--confirm-from",
+        "+15005550006",
+        "--body",
+        "--json",
+      ],
+      { env: twilioEnv },
+    );
+    expect(flagAsBody.code).toBe(2);
+    expect(flagAsBody.calls).toBe(0);
+
+    const inlineBody = await cli(
+      ["send", "--adapter", "twilio", "--to", "+14155550123", "--body=--literal", "--json"],
+      { env: twilioEnv },
+    );
+    expect(inlineBody.code).toBe(0);
+    expect(inlineBody.calls).toBe(0);
+  });
+
+  test("redacts message body characters in dry-run JSON and masks sender in confirmation errors", async () => {
+    const dryJson = await cli(
+      ["send", "--adapter", "twilio", "--to", "+14155550123", "--body", "Secret 测试", "--json"],
+      { env: twilioEnv },
+    );
+    expect(dryJson.code).toBe(0);
+    expect(dryJson.out).not.toContain("测");
+    expect(dryJson.out).not.toContain("试");
+    const parsed = JSON.parse(dryJson.out) as { validation: { nonGsmCharacterCount: number; nonGsmCharacters?: unknown } };
+    expect(parsed.validation.nonGsmCharacterCount).toBe(2);
+    expect(parsed.validation.nonGsmCharacters).toBeUndefined();
+
+    const missingConfirmFrom = await cli(
+      ["send", "--adapter", "twilio", "--to", "+14155550123", "--body", "Hi", "--live", "--confirm-to", "+14155550123"],
+      { env: twilioEnv },
+    );
+    expect(missingConfirmFrom.code).toBe(2);
+    expect(missingConfirmFrom.err).not.toContain("+15005550006");
+  });
+
+  test("marks incomplete credentials unconfigured and aligns Vonage Basic catalog with Basic capabilities", async () => {
+    const partial = await cli(["providers", "--json"], {
+      env: {
+        TWILIO_ACCOUNT_SID: TWILIO_SID,
+        TWILIO_API_KEY_SID: "SK_test_incomplete_api_key",
+        VONAGE_API_KEY: "only-key",
+      },
+    });
+    const partialRows = JSON.parse(partial.out) as Array<{ name: string; configured: boolean }>;
+    expect(partialRows.filter((r) => r.configured)).toEqual([]);
+
+    const vonageBasic = await cli(["providers", "--json"], {
+      env: { VONAGE_API_KEY: "key", VONAGE_API_SECRET: "secret" },
+    });
+    const vonageRow = (
+      JSON.parse(vonageBasic.out) as Array<{ name: string; configured: boolean; capabilities: { webhookUrlOverride: boolean } }>
+    ).find((r) => r.name === "vonage");
+    expect(vonageRow?.configured).toBe(true);
+    expect(vonageRow?.capabilities.webhookUrlOverride).toBe(false);
+  });
+
+  test("returns exit 2 for invalid webhook URL or header and stops reading oversized stdin early", async () => {
+    const badUrl = await cli(["webhooks", "verify", "--provider", "twilio", "--url", "not-a-url", "--json"]);
+    expect(badUrl.code).toBe(2);
+
+    const badHeader = await cli(["webhooks", "verify", "--provider", "twilio", "--header", "Bad Header: val", "--json"]);
+    expect(badHeader.code).toBe(2);
+
+    let reads = 0;
+    let closed = false;
+    const chunk = new Uint8Array(600 * 1024).fill(0x61);
+    const out: string[] = [];
+    const err: string[] = [];
+    const stream = (async function* () {
+      try {
+        for (let i = 0; i < 3; i += 1) {
+          reads += 1;
+          yield chunk;
+        }
+      } finally {
+        closed = true;
+      }
+    })();
+    const code = await runCli({
+      argv: ["webhooks", "verify", "--provider", "twilio", "--body", "-", "--json"],
+      env: {},
+      stdin: stream,
+      io: { stdout: (l) => out.push(l), stderr: (l) => err.push(l) },
+    });
+    expect(code).toBe(1);
+    expect(reads).toBe(2);
+    expect(closed).toBe(true);
+    expect(JSON.parse(out.join("\n"))).toMatchObject({
+      ok: false,
+      error: { code: "webhook_payload", reason: "body_too_large" },
+    });
   });
 });

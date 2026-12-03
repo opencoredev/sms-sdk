@@ -3,7 +3,7 @@ import type { FetchLike } from "../core/http.js";
 import { PLIVO_CAPABILITIES, PLIVO_SUPPORT_NOTES, plivo } from "../providers/plivo.js";
 import { TELNYX_CAPABILITIES, telnyx } from "../providers/telnyx.js";
 import { TWILIO_CAPABILITIES, twilio } from "../providers/twilio.js";
-import { VONAGE_JWT_CAPABILITIES, VONAGE_SUPPORT_NOTES, vonage } from "../providers/vonage.js";
+import { VONAGE_BASIC_CAPABILITIES, VONAGE_JWT_CAPABILITIES, VONAGE_SUPPORT_NOTES, vonage } from "../providers/vonage.js";
 import { BANDWIDTH_CAPABILITIES, BANDWIDTH_SUPPORT_NOTES, bandwidth } from "../providers/bandwidth.js";
 import { SINCH_CAPABILITIES, SINCH_SUPPORT_NOTES, sinch } from "../providers/sinch.js";
 
@@ -120,11 +120,75 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze([
   },
 ]);
 
-/** True when all required environment variable groups for a provider are non-empty. */
+/** Complete credential tuples that can construct each provider adapter. */
+export const PROVIDER_AUTH_MODES: Readonly<Record<DoctorProvider, readonly (readonly string[])[]>> = {
+  twilio: [
+    ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"],
+    ["TWILIO_ACCOUNT_SID", "TWILIO_API_KEY_SID", "TWILIO_API_KEY_SECRET"],
+  ],
+  telnyx: [["TELNYX_API_KEY"]],
+  plivo: [["PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN"]],
+  vonage: [
+    ["VONAGE_API_KEY", "VONAGE_API_SECRET"],
+    ["VONAGE_APPLICATION_ID", "VONAGE_PRIVATE_KEY"],
+  ],
+  bandwidth: [["BANDWIDTH_USER_ID", "BANDWIDTH_API_TOKEN", "BANDWIDTH_API_SECRET", "BANDWIDTH_APPLICATION_ID"]],
+  sinch: [["SINCH_SERVICE_PLAN_ID", "SINCH_API_TOKEN"]],
+};
+
+/** True when at least one complete credential combination for a provider is non-empty. */
 export function isProviderEnvConfigured(provider: DoctorProvider, env: Env): boolean {
-  return PROVIDER_ENV[provider].required.every((group) =>
-    group.some((name) => (env[name] ?? "").length > 0),
+  return PROVIDER_AUTH_MODES[provider].some((tuple) =>
+    tuple.every((name) => (env[name] ?? "").length > 0),
   );
+}
+
+/** Resolves which Vonage auth mode `adapterFromEnv` selects for a given environment. */
+export function resolveVonageEnvMode(
+  env: Env,
+  preferred?: "basic" | "jwt",
+): { readonly mode: "basic" | "jwt" | "unconfigured"; readonly hasBasic: boolean; readonly hasJwt: boolean } {
+  const hasBasic = (env["VONAGE_API_KEY"] ?? "").length > 0 && (env["VONAGE_API_SECRET"] ?? "").length > 0;
+  const hasJwt = (env["VONAGE_APPLICATION_ID"] ?? "").length > 0 && (env["VONAGE_PRIVATE_KEY"] ?? "").length > 0;
+  if (preferred === "jwt" && hasJwt) {
+    return { mode: "jwt", hasBasic, hasJwt };
+  }
+  if (preferred === "basic" && hasBasic) {
+    return { mode: "basic", hasBasic, hasJwt };
+  }
+  // Basic-first matches `sms-sdk doctor` precedence on dual-credential environments.
+  if (hasBasic) {
+    return { mode: "basic", hasBasic, hasJwt };
+  }
+  if (hasJwt) {
+    return { mode: "jwt", hasBasic, hasJwt };
+  }
+  return { mode: "unconfigured", hasBasic, hasJwt };
+}
+
+/** Returns catalog metadata adjusted for the active auth mode in `env` (for example Vonage Basic vs JWT). */
+export function catalogEntryForEnv(entry: ProviderCatalogEntry, env: Env): ProviderCatalogEntry {
+  if (entry.name !== "vonage") {
+    return entry;
+  }
+  const resolved = resolveVonageEnvMode(env);
+  if (resolved.mode === "basic") {
+    return {
+      ...entry,
+      capabilities: VONAGE_BASIC_CAPABILITIES,
+      messageLookup: true,
+      webhookAuth: "None (Basic auth; configure JWT auth for webhooks)",
+    };
+  }
+  if (resolved.mode === "jwt") {
+    return {
+      ...entry,
+      capabilities: VONAGE_JWT_CAPABILITIES,
+      messageLookup: resolved.hasBasic,
+      webhookAuth: "HS256 JWT + payload_hash",
+    };
+  }
+  return entry;
 }
 
 /** Narrows a string to a {@link DoctorProvider}. */
@@ -172,7 +236,12 @@ export function configuredSender(provider: DoctorProvider, env: Env): { readonly
  * Builds an adapter from environment variables. Throws `ConfigurationError`
  * (from the adapter) when values are malformed.
  */
-export function adapterFromEnv(provider: DoctorProvider, env: Env, fetcher: FetchLike | undefined): SmsAdapter {
+export function adapterFromEnv(
+  provider: DoctorProvider,
+  env: Env,
+  fetcher: FetchLike | undefined,
+  options?: { readonly vonageAuth?: "basic" | "jwt" },
+): SmsAdapter {
   const get = (name: string): string => env[name] ?? "";
   const sender = configuredSender(provider, env);
   const common = {
@@ -199,19 +268,21 @@ export function adapterFromEnv(provider: DoctorProvider, env: Env, fetcher: Fetc
     case "plivo":
       return plivo({ authId: get("PLIVO_AUTH_ID"), authToken: get("PLIVO_AUTH_TOKEN"), ...common });
     case "vonage": {
-      const hasBasic = get("VONAGE_API_KEY").length > 0 && get("VONAGE_API_SECRET").length > 0;
-      const hasJwt = get("VONAGE_APPLICATION_ID").length > 0 && get("VONAGE_PRIVATE_KEY").length > 0;
-      if (hasJwt) {
+      const resolved = resolveVonageEnvMode(env, options?.vonageAuth);
+      if (resolved.mode === "jwt") {
         return vonage({
           applicationId: get("VONAGE_APPLICATION_ID"),
           privateKey: get("VONAGE_PRIVATE_KEY"),
-          ...(hasBasic ? { reportsCredentials: { apiKey: get("VONAGE_API_KEY"), apiSecret: get("VONAGE_API_SECRET") } } : {}),
+          ...(resolved.hasBasic
+            ? { reportsCredentials: { apiKey: get("VONAGE_API_KEY"), apiSecret: get("VONAGE_API_SECRET") } }
+            : {}),
           ...common,
         });
       }
-      return get("VONAGE_API_KEY").length > 0
-        ? vonage({ apiKey: get("VONAGE_API_KEY"), apiSecret: get("VONAGE_API_SECRET"), ...common })
-        : vonage({ applicationId: get("VONAGE_APPLICATION_ID"), privateKey: get("VONAGE_PRIVATE_KEY"), ...common });
+      if (resolved.mode === "basic" || get("VONAGE_API_KEY").length > 0) {
+        return vonage({ apiKey: get("VONAGE_API_KEY"), apiSecret: get("VONAGE_API_SECRET"), ...common });
+      }
+      return vonage({ applicationId: get("VONAGE_APPLICATION_ID"), privateKey: get("VONAGE_PRIVATE_KEY"), ...common });
     }
     case "bandwidth":
       return bandwidth({ userId: get("BANDWIDTH_USER_ID"), apiToken: get("BANDWIDTH_API_TOKEN"), apiSecret: get("BANDWIDTH_API_SECRET"), applicationId: get("BANDWIDTH_APPLICATION_ID"), ...common });
