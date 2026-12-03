@@ -729,6 +729,9 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       }
       pendingHighSurrogate = discarding ? "" : trailingHighSurrogate;
     } else {
+      if (rawChunk.byteLength === 0) {
+        continue;
+      }
       if (pendingHighSurrogate.length > 0) {
         pendingHighSurrogate = "";
         if (!discarding) {

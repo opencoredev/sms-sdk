@@ -755,6 +755,11 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
     return 2;
   }
 
+  if (method === "GET" && values.get("--body") !== undefined) {
+    options.io.stderr("error: --body cannot be used with --method GET");
+    return 2;
+  }
+
   let body = values.get("--body");
   if (body === "-") {
     if (options.stdin === undefined) {

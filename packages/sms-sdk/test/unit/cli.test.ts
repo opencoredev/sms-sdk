@@ -587,5 +587,33 @@ describe("sms-sdk CLI hardening", () => {
     });
     expect(conflictStdinCode).toBe(2);
     expect(stdinTouched).toBe(false);
+
+    // --method GET rejects --body (inline or stdin "-") before reading stdin.
+    let getStdinTouched = false;
+    const getWithStdinBody = await runCli({
+      argv: ["webhooks", "verify", "--provider", "twilio", "--method", "GET", "--body", "-"],
+      env: {},
+      stdin: {
+        [Symbol.asyncIterator]() {
+          getStdinTouched = true;
+          return { next: () => new Promise<IteratorResult<string>>(() => {}) };
+        },
+      },
+      io: { stdout() {}, stderr() {} },
+    });
+    expect(getWithStdinBody).toBe(2);
+    expect(getStdinTouched).toBe(false);
+
+    const getWithInlineBody = await cli([
+      "webhooks",
+      "verify",
+      "--provider",
+      "twilio",
+      "--method",
+      "GET",
+      "--body",
+      "MessageSid=SM1",
+    ]);
+    expect(getWithInlineBody.code).toBe(2);
   });
 });

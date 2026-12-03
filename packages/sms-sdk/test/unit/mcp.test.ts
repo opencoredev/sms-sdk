@@ -1499,6 +1499,13 @@ describe("MCP round-2 hardening regressions", () => {
         [line2.slice(0, splitAt), "", line2.slice(splitAt)],
         [{ jsonrpc: "2.0", id: "second-🙂", result: {} }],
       ],
+      [
+        [line1 + line2.slice(0, splitAt), new Uint8Array(0), line2.slice(splitAt)],
+        [
+          { jsonrpc: "2.0", id: "first", result: {} },
+          { jsonrpc: "2.0", id: "second-🙂", result: {} },
+        ],
+      ],
     ];
     for (const [chunks, expectedReplies] of multiCases) {
       const actual: unknown[] = [];
