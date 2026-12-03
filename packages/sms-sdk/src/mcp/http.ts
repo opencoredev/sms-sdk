@@ -369,16 +369,16 @@ export function createSmsMcpHttpHandler(
     let authorized: unknown;
     let onAuthAbort: (() => void) | undefined;
     try {
-      const authPromise = Promise.resolve().then(() => options.authorize(request));
-      authPromise.catch(() => undefined);
       const authAbort = new Promise<never>((_resolve, reject) => {
         onAuthAbort = () => reject(new RequestAbortedError());
         request.signal.addEventListener("abort", onAuthAbort, { once: true });
       });
       authAbort.catch(() => undefined);
+      const authPromise = Promise.resolve(options.authorize(request));
+      authPromise.catch(() => undefined);
       authorized = await Promise.race([authPromise, authAbort]);
-    } catch (error) {
-      if (error instanceof RequestAbortedError || request.signal.aborted) {
+    } catch {
+      if (request.signal.aborted) {
         return abortedResponse();
       }
       return jsonResponse(500, jsonRpcError(null, JSON_RPC_ERROR_CODES.internalError, "Authorization failed"));

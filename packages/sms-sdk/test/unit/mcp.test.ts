@@ -678,6 +678,30 @@ describe("createSmsMcpHttpHandler", () => {
     );
     expect(res4.status).toBe(499);
     expect(handleCalls).toBe(0);
+
+    // 4. Rejecting authorize with a revoked Proxy returns 500 instead of throwing.
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const revokedAuthHandler = createSmsMcpHttpHandler(
+      {
+        async handle() {
+          handleCalls += 1;
+          return { jsonrpc: "2.0", id: 4, result: {} };
+        },
+      },
+      {
+        authorize: () => Promise.reject(revoked.proxy),
+      },
+    );
+    const res5 = await revokedAuthHandler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "ping" }),
+      }),
+    );
+    expect(res5.status).toBe(500);
+    expect(handleCalls).toBe(0);
   });
 });
 
