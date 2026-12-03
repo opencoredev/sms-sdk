@@ -1616,5 +1616,40 @@ describe("MCP round-2 hardening regressions", () => {
       },
     );
     expect(syncThrowOut).toEqual([{ jsonrpc: "2.0", id: 8, result: {} }]);
+
+    // Rechecks abort and writeError after microtask yield before invoking a queued notification handler.
+    let notifCalled = false;
+    let triggerWriteFail!: (err: Error) => void;
+    const writeFailPromise = new Promise<void>((_resolve, reject) => {
+      triggerWriteFail = reject;
+    });
+    const writeErr = new Error("stdout failed");
+    await expect(
+      serveSmsMcpStdio(
+        {
+          handle(msg) {
+            const m = msg as { method?: string; id?: number };
+            if (m.method === "notifications/initialized") {
+              notifCalled = true;
+              return Promise.resolve(undefined);
+            }
+            if (m.id === 1) {
+              triggerWriteFail(writeErr);
+            }
+            return Promise.resolve({ jsonrpc: "2.0", id: m.id, result: {} });
+          },
+        },
+        {
+          maxInFlight: 2,
+          input: (async function* () {
+            yield "[]\n";
+            await new Promise((resolve) => setImmediate(resolve));
+            yield `${JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "ping" }, initialized])}\n`;
+          })(),
+          write: () => writeFailPromise,
+        },
+      ),
+    ).rejects.toBe(writeErr);
+    expect(notifCalled).toBe(false);
   });
 });

@@ -350,8 +350,9 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
             await work.settle(response);
           } else {
             try {
+              await Promise.resolve();
               if (!work.controller.signal.aborted && transportState.writeError === undefined) {
-                await Promise.resolve().then(() => server.handle(work.message, { signal: work.controller.signal }));
+                await server.handle(work.message, { signal: work.controller.signal });
               }
             } catch {
               // Notifications never emit JSON-RPC replies even when a custom handler throws.
