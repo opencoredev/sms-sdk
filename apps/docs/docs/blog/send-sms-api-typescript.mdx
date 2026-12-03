@@ -1,26 +1,49 @@
 ---
-title: "How to send SMS through an API in TypeScript"
+title: "How to send an SMS from TypeScript or Node.js through an API"
 type: blog
 date: 2026-10-31
-description: "Send an SMS from TypeScript with one HTTP request to Twilio, Telnyx, Plivo, Vonage, Bandwidth, or Sinch, then add a protected route, idempotency, and delivery webhooks."
+description: "Send an SMS from TypeScript or Node.js: a working example, the raw API request for Twilio, Telnyx, Plivo, Vonage, Bandwidth, and Sinch, and what a production send needs."
 ---
 
 Every SMS API works the same way underneath. Your server sends one authenticated `POST` with a recipient, a sender, and the text. The provider answers with a message ID, and it can report later, through a webhook, whether the text reached the phone.
 
-This post shows that request for six providers, a working example with `fetch`, and the five things a production send needs on top of it. The last part does the same with SMS SDK, the open-source TypeScript library this site documents. It calls your own provider account; it isn't a carrier or an SMS provider, so you still need an account with one of them.
+This post starts with a working example, then shows that request for six providers, the same send with plain `fetch`, and the five things a production send needs on top of it. The example and the last part use SMS SDK, the open-source TypeScript library this site documents. It calls your own provider account; it isn't a carrier or an SMS provider, so you still need an account with one of them.
 
 ## The short answer
 
-To send an SMS through an API from TypeScript:
+To send an SMS from TypeScript or Node.js, call your SMS provider's API from your server with the recipient's number in E.164 format (such as `+14155550123`), your sender, and the text. Save the message ID it returns. A success response means the provider **accepted** the message, not that it was delivered; the provider's status webhook tells you that later.
 
-1. Get an API credential and a sending number from an SMS provider.
-2. On your server, `POST` the recipient's number (E.164, such as `+14155550123`), your sender, and the text to the provider's message endpoint.
-3. Save the message ID from the response. A success response means the provider **accepted** the message, not that it was delivered.
-4. Receive the provider's status webhook to learn whether it was delivered.
+With SMS SDK, the send is one call, and the same code works with Twilio, Telnyx, Plivo, Vonage, Bandwidth, or Sinch:
 
 ```package-install
 npm install @opencoredev/sms-sdk
 ```
+
+```ts send.ts
+import { createSmsClient, isE164 } from "@opencoredev/sms-sdk";
+import { twilio } from "@opencoredev/sms-sdk/twilio";
+
+const from = process.env.TWILIO_FROM;
+if (!isE164(from)) throw new Error("Set TWILIO_FROM to your Twilio number, such as +15550100001.");
+
+const sms = createSmsClient({
+  adapters: [
+    twilio({ accountSid: process.env.TWILIO_ACCOUNT_SID ?? "", authToken: process.env.TWILIO_AUTH_TOKEN ?? "", from }),
+  ],
+});
+
+const result = await sms.send({ to: "+14155550123", body: "Your order has shipped." });
+console.log(`Accepted by ${result.provider}: ${result.providerId} (${result.delivery})`);
+```
+
+Run it on your server with `npx tsx --env-file=.env send.ts` (Node.js 20.6 or newer) or `bun send.ts`. To try it without a provider account, use `memory()` from `@opencoredev/sms-sdk/testing` in place of `twilio()`: it records the send and texts nobody. The [quick start](/getting-started/quick-start) has the full setup, and the [installation requirements](/getting-started/installation) list the supported runtimes and each adapter's import path.
+
+Without a library, the steps are:
+
+1. Get an API credential and a sender from an SMS provider. The sender is usually a phone number, but depending on the provider and country it can also be a short code, an alphanumeric sender ID, or a number pool.
+2. On your server, `POST` the recipient's number, your sender, and the text to the provider's message endpoint.
+3. Save the message ID from the response.
+4. Receive the provider's status webhook to learn whether it was delivered.
 
 ## The request for each provider
 

@@ -89,7 +89,7 @@ Two cases look retryable but are not:
 
 Each provider account in the chain needs:
 
-- **Its own registered sender.** A 10DLC registration on Twilio does not cover your Telnyx number. See [Registration and consent](/providers/registration-and-consent).
+- **A sender that account is allowed to use.** That sender is not always a phone number: depending on the provider and the destination country it can be a long code, a toll-free number, a short code, an alphanumeric sender ID, or a number pool such as a Twilio Messaging Service. Registrations don't carry over: a 10DLC registration on Twilio does not cover your Telnyx number. See [Sender types](/providers/overview#sender-types) and [Registration and consent](/providers/registration-and-consent).
 - **Webhook URLs**, so status updates and replies arrive from both. See [Webhooks](/receiving/webhooks).
 - **Your shared opt-out list.** Twilio records a STOP sent to your Twilio number, and Telnyx never sees it. Check your own list in `beforeSend`. See [STOP, HELP, and opt-outs](/receiving/opt-outs).
 
