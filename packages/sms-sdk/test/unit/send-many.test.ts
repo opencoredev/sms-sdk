@@ -408,7 +408,7 @@ describe("sms.sendMany", () => {
     });
     await expect(sms.sendMany([first], { signal: delayedSignal })).rejects.toBeInstanceOf(ConfigurationError);
 
-    // Fallback path when AbortSignal.any is absent (Node 20.0–20.2) still propagates abort reason cleanly.
+    // Fallback path when AbortSignal.any is absent (Node 20.0–20.2) rejects Proxies and preserves native signals.
     const originalAny = AbortSignal.any;
     try {
       Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true, writable: true });
@@ -420,6 +420,12 @@ describe("sms.sendMany", () => {
       expect(abortedItem?.ok === false && abortedItem.error instanceof SendAbortedError && abortedItem.error.cause === customReason).toBe(
         true,
       );
+      const wrappedInFallback = new Proxy(new AbortController().signal, {
+        get(target, key, receiver) {
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      await expect(sms.sendMany([first], { signal: wrappedInFallback })).rejects.toBeInstanceOf(ConfigurationError);
     } finally {
       Object.defineProperty(AbortSignal, "any", { value: originalAny, configurable: true, writable: true });
     }

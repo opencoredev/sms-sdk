@@ -531,18 +531,21 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
   };
 
   const send = async (rawInput: SmsSendInput, sendOptions: SmsSendOptions = {}): Promise<SmsSendResult> => {
-    let signal: AbortSignal | undefined;
+    let optionsIsRecord = false;
+    let rawSignal: AbortSignal | undefined;
     try {
-      if (!isRecord(sendOptions)) {
-        throw new ConfigurationError("send options must be an object.");
+      optionsIsRecord = isRecord(sendOptions);
+      if (optionsIsRecord) {
+        rawSignal = sendOptions.signal;
       }
-      signal = requireOptionalSignal(sendOptions.signal, "send");
-    } catch (error) {
-      if (error instanceof ConfigurationError) {
-        throw error;
-      }
+    } catch {
       throw new ConfigurationError("send options must be an object.");
     }
+    if (!optionsIsRecord) {
+      throw new ConfigurationError("send options must be an object.");
+    }
+    const maybeSignal = requireOptionalSignal(rawSignal, "send");
+    const signal = maybeSignal instanceof Promise ? await maybeSignal : maybeSignal;
     let input: SmsSendInput;
     try {
       if (!isRecord(rawInput)) {
@@ -1084,20 +1087,23 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     ) {
       throw new ConfigurationError("getMessage needs a non-empty providerId.");
     }
-    let signal: AbortSignal | undefined;
+    let optionsIsRecord = false;
+    let rawSignal: AbortSignal | undefined;
     let rawAdapter: unknown;
     try {
-      if (!isRecord(lookupOptions)) {
-        throw new ConfigurationError("getMessage options must be an object.");
+      optionsIsRecord = isRecord(lookupOptions);
+      if (optionsIsRecord) {
+        rawSignal = lookupOptions.signal;
+        rawAdapter = lookupOptions.adapter;
       }
-      signal = requireOptionalSignal(lookupOptions.signal, "getMessage");
-      rawAdapter = lookupOptions.adapter;
-    } catch (error) {
-      if (error instanceof ConfigurationError) {
-        throw error;
-      }
+    } catch {
       throw new ConfigurationError("getMessage options must be an object.");
     }
+    if (!optionsIsRecord) {
+      throw new ConfigurationError("getMessage options must be an object.");
+    }
+    const maybeSignal = requireOptionalSignal(rawSignal, "getMessage");
+    const signal = maybeSignal instanceof Promise ? await maybeSignal : maybeSignal;
     if (rawAdapter !== undefined && typeof rawAdapter !== "string") {
       throw new ConfigurationError("getMessage adapter must be a string.");
     }
@@ -1184,7 +1190,8 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
         `sendMany concurrency must be an integer from 1 to ${MAX_SEND_MANY_CONCURRENCY}.`,
       );
     }
-    const signal = requireOptionalSignal(rawSignal, "sendMany");
+    const maybeSignal = requireOptionalSignal(rawSignal, "sendMany");
+    const signal = maybeSignal instanceof Promise ? await maybeSignal : maybeSignal;
 
     if (length === 0) {
       return [];
@@ -1549,57 +1556,79 @@ function readSignalReason(signal: AbortSignal): unknown {
     : signal.reason;
 }
 
+let nodeIsProxyPromise: Promise<((value: unknown) => boolean) | undefined> | undefined;
+
+function getNodeIsProxy(): Promise<((value: unknown) => boolean) | undefined> {
+  if (nodeIsProxyPromise !== undefined) {
+    return nodeIsProxyPromise;
+  }
+  const proc = (globalThis as { readonly process?: { readonly versions?: { readonly node?: unknown } } }).process;
+  if (typeof proc?.versions?.node !== "string") {
+    nodeIsProxyPromise = Promise.resolve(undefined);
+    return nodeIsProxyPromise;
+  }
+  const specifier = "node:" + "util";
+  nodeIsProxyPromise = import(specifier)
+    .then((mod: { readonly types?: { readonly isProxy?: (value: unknown) => boolean } }) =>
+      typeof mod.types?.isProxy === "function" ? mod.types.isProxy : undefined,
+    )
+    .catch(() => undefined);
+  return nodeIsProxyPromise;
+}
+
+function validateSignalShape(
+  value: AbortSignal,
+  method: "send" | "sendMany" | "getMessage",
+): void {
+  if (typeof value !== "object" || value === null) {
+    throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
+  }
+  if (
+    !("aborted" in value) ||
+    Object.hasOwn(value, "aborted") ||
+    Object.hasOwn(value, "reason") ||
+    Object.hasOwn(value, "addEventListener") ||
+    Object.hasOwn(value, "removeEventListener")
+  ) {
+    throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
+  }
+  if (abortSignalAbortedGetter !== undefined) {
+    abortSignalAbortedGetter.call(value);
+    abortSignalReasonGetter?.call(value);
+  } else if (!(value instanceof AbortSignal)) {
+    throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
+  }
+}
+
 function requireOptionalSignal(
   value: AbortSignal | undefined,
   method: "send" | "sendMany" | "getMessage",
-): AbortSignal | undefined {
+): AbortSignal | undefined | Promise<AbortSignal> {
   if (value === undefined) {
     return undefined;
   }
-  try {
-    if (typeof value !== "object" || value === null) {
-      throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
-    }
-    if (
-      !("aborted" in value) ||
-      Object.hasOwn(value, "aborted") ||
-      Object.hasOwn(value, "reason") ||
-      Object.hasOwn(value, "addEventListener") ||
-      Object.hasOwn(value, "removeEventListener")
-    ) {
-      throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
-    }
-    if (abortSignalAbortedGetter !== undefined) {
-      abortSignalAbortedGetter.call(value);
-      abortSignalReasonGetter?.call(value);
-    } else if (!(value instanceof AbortSignal)) {
-      throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
-    }
-    // Detach from any caller Proxy by deriving a native AbortSignal.
-    if (typeof AbortSignal.any === "function") {
+  if (typeof AbortSignal.any === "function") {
+    try {
+      validateSignalShape(value, method);
+      // Detach from any caller Proxy by deriving a native AbortSignal.
       return AbortSignal.any([value]);
+    } catch {
+      throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
     }
-    const bridge = new AbortController();
-    if (isSignalAborted(value)) {
-      bridge.abort(readSignalReason(value));
-    } else {
-      EventTarget.prototype.addEventListener.call(
-        value,
-        "abort",
-        () => {
-          try {
-            bridge.abort(readSignalReason(value));
-          } catch {
-            bridge.abort();
-          }
-        },
-        { once: true },
-      );
-    }
-    return bridge.signal;
-  } catch {
-    throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
   }
+  // Runtimes without AbortSignal.any (such as Node 20.0–20.2): reject Proxies
+  // via node:util types.isProxy without creating a listener-holding bridge.
+  return getNodeIsProxy().then((isProxy) => {
+    try {
+      if (isProxy?.(value) === true) {
+        throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
+      }
+      validateSignalShape(value, method);
+      return value;
+    } catch {
+      throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
+    }
+  });
 }
 
 function newId(): string {
