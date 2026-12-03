@@ -306,6 +306,16 @@ describe("Twilio JSON bodies (bodySHA256)", () => {
     await expect(parse(req)).resolves.toMatchObject({ type: "message.received", providerId: TWILIO_MESSAGE_SID });
   });
 
+  test("verifies a body-free Twilio GET callback even when Content-Type is application/json", async () => {
+    const getUrl = `${URL_PUBLIC}?MessageSid=${TWILIO_MESSAGE_SID}&MessageStatus=delivered`;
+    const signature = await computeTwilioSignature({ authToken: AUTH_TOKEN, url: getUrl, params: [] });
+    const req = new Request(getUrl, {
+      method: "GET",
+      headers: { "content-type": "application/json", "x-twilio-signature": signature },
+    });
+    await expect(parse(req)).resolves.toMatchObject({ type: "message.delivered", providerId: TWILIO_MESSAGE_SID });
+  });
+
   test("matches Twilio's published body hash example", async () => {
     const digest = new Uint8Array(
       await crypto.subtle.digest("SHA-256", new TextEncoder().encode('{"CallSid":"CA1234567890ABCDE","Caller":"+12349013030"}')),
