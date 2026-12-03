@@ -305,7 +305,8 @@ export function requireIntegerOption(input: {
   return value;
 }
 
-function isRequestId(value: unknown): value is JsonRpcId {
+/** True when `value` is a valid JSON-RPC 2.0 request ID (string or safe integer). */
+export function isRequestId(value: unknown): value is JsonRpcId {
   return typeof value === "string" || (typeof value === "number" && Number.isSafeInteger(value));
 }
 

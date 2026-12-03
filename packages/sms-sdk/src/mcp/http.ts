@@ -362,30 +362,39 @@ export function createSmsMcpHttpHandler(
       return new Response(null, { status: 499 });
     };
 
+    const runWithAbort = async <T>(start: () => T | Promise<T>): Promise<T> => {
+      if (request.signal.aborted) {
+        throw new RequestAbortedError();
+      }
+      let onAbort: (() => void) | undefined;
+      try {
+        const abortPromise = new Promise<never>((_resolve, reject) => {
+          onAbort = () => reject(new RequestAbortedError());
+          request.signal.addEventListener("abort", onAbort, { once: true });
+        });
+        abortPromise.catch(() => undefined);
+        const workPromise = Promise.resolve(start());
+        workPromise.catch(() => undefined);
+        return await Promise.race([workPromise, abortPromise]);
+      } finally {
+        if (onAbort !== undefined) {
+          request.signal.removeEventListener("abort", onAbort);
+        }
+      }
+    };
+
     if (request.signal.aborted) {
       return abortedResponse();
     }
 
     let authorized: unknown;
-    let onAuthAbort: (() => void) | undefined;
     try {
-      const authAbort = new Promise<never>((_resolve, reject) => {
-        onAuthAbort = () => reject(new RequestAbortedError());
-        request.signal.addEventListener("abort", onAuthAbort, { once: true });
-      });
-      authAbort.catch(() => undefined);
-      const authPromise = Promise.resolve(options.authorize(request));
-      authPromise.catch(() => undefined);
-      authorized = await Promise.race([authPromise, authAbort]);
+      authorized = await runWithAbort(() => options.authorize(request));
     } catch {
       if (request.signal.aborted) {
         return abortedResponse();
       }
       return jsonResponse(500, jsonRpcError(null, JSON_RPC_ERROR_CODES.internalError, "Authorization failed"));
-    } finally {
-      if (onAuthAbort !== undefined) {
-        request.signal.removeEventListener("abort", onAuthAbort);
-      }
     }
     if (request.signal.aborted) {
       return abortedResponse();
@@ -593,11 +602,21 @@ export function createSmsMcpHttpHandler(
             settled[task.index] = await executePlanned(task.planned);
           }
         };
-        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        try {
+          await runWithAbort(() => Promise.all(Array.from({ length: workerCount }, () => worker())));
+        } catch {
+          if (request.signal.aborted) {
+            return abortedResponse();
+          }
+          return jsonResponse(500, jsonRpcError(null, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
+        }
+      }
+      if (request.signal.aborted) {
+        return abortedResponse();
       }
       const answered = settled.filter((entry): entry is EncodableEntry => entry !== undefined);
       if (answered.length === 0) {
-        return new Response(null, { status: request.signal.aborted ? 499 : 202 });
+        return new Response(null, { status: 202 });
       }
       return format === "sse" ? sseEntriesResponse(answered) : jsonEntriesResponse(200, answered, true);
     }
@@ -605,9 +624,20 @@ export function createSmsMcpHttpHandler(
     if (request.signal.aborted) {
       return abortedResponse();
     }
-    const entry = await executePlanned(planSingle(message));
+    let entry: EncodableEntry | undefined;
+    try {
+      entry = await runWithAbort(() => executePlanned(planSingle(message)));
+    } catch {
+      if (request.signal.aborted) {
+        return abortedResponse();
+      }
+      return jsonResponse(500, jsonRpcError(null, JSON_RPC_ERROR_CODES.internalError, "Internal error"));
+    }
+    if (request.signal.aborted) {
+      return abortedResponse();
+    }
     if (entry === undefined) {
-      return new Response(null, { status: request.signal.aborted ? 499 : 202 });
+      return new Response(null, { status: 202 });
     }
     return format === "sse" ? sseEntriesResponse([entry]) : jsonEntriesResponse(200, [entry], false);
   };

@@ -3,6 +3,7 @@ import { isRecord } from "../core/http.js";
 import {
   classifyJsonRpcEnvelope,
   encodeJsonRpcReply,
+  isRequestId,
   JSON_RPC_ERROR_CODES,
   jsonRpcError,
   requireIntegerOption,
@@ -448,10 +449,6 @@ type Work =
       readonly controller: AbortController;
       readonly onDone?: () => Promise<void>;
     };
-
-function isRequestId(value: unknown): value is JsonRpcId {
-  return typeof value === "string" || (typeof value === "number" && Number.isSafeInteger(value));
-}
 
 function parseJsonLine(line: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
   try {
