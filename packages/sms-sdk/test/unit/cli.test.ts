@@ -660,5 +660,19 @@ describe("sms-sdk CLI hardening", () => {
     expect(secretFlagRes.code).toBe(2);
     expect(secretFlagRes.err).toContain("prefer environment variables");
     expect(secretFlagRes.err).not.toContain("inline-secret");
+
+    // Embedded credentials in --url or --public-url exit 2 consistently across Node and Bun.
+    const credUrlRes = await cli([
+      "webhooks",
+      "verify",
+      "--provider",
+      "twilio",
+      "--url",
+      "https://user:pass@example.com/webhooks/sms",
+      "--body",
+      "MessageSid=SM1",
+    ]);
+    expect(credUrlRes.code).toBe(2);
+    expect(credUrlRes.err).toContain("embedded credentials");
   });
 });

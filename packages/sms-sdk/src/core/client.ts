@@ -1187,6 +1187,14 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     if (length === 0) {
       return [];
     }
+    if (signal !== undefined && isSignalAborted(signal)) {
+      const reason = readSignalReason(signal);
+      return Array.from({ length }, (_, index) => ({
+        ok: false as const,
+        index,
+        error: new SendAbortedError([], reason),
+      }));
+    }
 
     // Snapshot every slot upfront by numeric index (bypassing custom iterators)
     // so caller mutations while earlier items send cannot alter queued recipients
@@ -1197,6 +1205,10 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
 
     const entries: BatchEntry[] = [];
     for (let index = 0; index < length; index += 1) {
+      if (signal !== undefined && isSignalAborted(signal)) {
+        entries.push({ kind: "error", index, error: new SendAbortedError([], readSignalReason(signal)) });
+        continue;
+      }
       try {
         const rawItem: unknown = rawInputs[index];
         if (!isRecord(rawItem)) {

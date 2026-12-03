@@ -912,6 +912,22 @@ describe("serveSmsMcpStdio", () => {
     expect(notifCalled).toBe(false);
   });
 
+  test("ignores JSON-RPC notifications with non-object params without emitting stdio replies", async () => {
+    const server = createSmsMcpServer(createSmsClient({ adapters: [memory()] }));
+    const frames: unknown[] = [];
+    await serveSmsMcpStdio(server, {
+      input: (async function* () {
+        yield '{"jsonrpc":"2.0","method":"notifications/initialized","params":[]}\n';
+        yield '{"jsonrpc":"2.0","method":"notifications/progress","params":"bad"}\n';
+        yield '[{"jsonrpc":"2.0","method":"notifications/initialized","params":123},{"jsonrpc":"2.0","id":7,"method":"ping"}]\n';
+      })(),
+      write: (line) => {
+        frames.push(JSON.parse(line));
+      },
+    });
+    expect(frames).toEqual([[{ jsonrpc: "2.0", id: 7, result: {} }]]);
+  });
+
 });
 
 describe("createStdioLineWriter lifecycle", () => {

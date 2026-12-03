@@ -320,6 +320,44 @@ describe("sms.sendMany", () => {
     const settledRevoked = await sms.sendMany(withRevokedThrow);
     expect(settledRevoked.map((entry) => entry.ok)).toEqual([true, false, true]);
     expect(settledRevoked[1]?.ok === false && settledRevoked[1].error instanceof InvalidMessageError).toBe(true);
+
+    // Pre-aborted batch returns one SendAbortedError per item without invoking any input getters.
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("already cancelled"));
+    let getterCalls = 0;
+    const lazyInputs: SmsSendInput[] = [first, second];
+    for (const i of [0, 1]) {
+      Object.defineProperty(lazyInputs, i, {
+        get() {
+          getterCalls += 1;
+          return first;
+        },
+      });
+    }
+    const preAbortedRes = await sms.sendMany(lazyInputs, { signal: preAborted.signal });
+    expect(getterCalls).toBe(0);
+    expect(preAbortedRes.map((entry) => entry.index)).toEqual([0, 1]);
+    expect(preAbortedRes.every((entry) => !entry.ok && entry.error instanceof SendAbortedError)).toBe(true);
+
+    // Aborting inside an earlier slot getter stops snapshotting remaining slots.
+    const midAbort = new AbortController();
+    let secondSlotRead = false;
+    const midInputs: SmsSendInput[] = [first, second];
+    Object.defineProperty(midInputs, 0, {
+      get() {
+        midAbort.abort();
+        return first;
+      },
+    });
+    Object.defineProperty(midInputs, 1, {
+      get() {
+        secondSlotRead = true;
+        return second;
+      },
+    });
+    const midRes = await sms.sendMany(midInputs, { signal: midAbort.signal });
+    expect(secondSlotRead).toBe(false);
+    expect(midRes.every((entry) => !entry.ok && entry.error instanceof SendAbortedError)).toBe(true);
   });
 
   test("maps null/revoked signals and invalid proxied array lengths to ConfigurationError", async () => {

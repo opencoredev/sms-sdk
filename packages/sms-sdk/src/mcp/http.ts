@@ -489,6 +489,7 @@ export function createSmsMcpHttpHandler(
         case "notification":
           return { kind: "notification", item };
         case "response":
+        case "ignored":
           return { kind: "done", entry: undefined };
         case "invalid": {
           let replyId: JsonRpcId | null = envelope.id;

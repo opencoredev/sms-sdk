@@ -170,7 +170,11 @@ export type SmsSendManyOptions = {
   readonly signal?: AbortSignal;
 };
 
-/** One settled entry from {@link SmsClient.sendMany}, preserving input order. */
+/**
+ * One settled entry from {@link SmsClient.sendMany}, preserving input order.
+ * On failure, `error` is usually an {@link SmsError} subclass, though custom
+ * `beforeSend` hooks may throw arbitrary values; narrow with `isSmsError(item.error)`.
+ */
 export type SmsSendManyItemResult =
   | { readonly ok: true; readonly index: number; readonly result: SmsSendResult }
   | { readonly ok: false; readonly index: number; readonly error: unknown };

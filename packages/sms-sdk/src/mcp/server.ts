@@ -68,6 +68,7 @@ export type JsonRpcEnvelope =
   | { readonly kind: "request"; readonly id: JsonRpcId; readonly method: string; readonly params: Record<string, unknown> }
   | { readonly kind: "notification"; readonly method: string; readonly params: Record<string, unknown> }
   | { readonly kind: "response" }
+  | { readonly kind: "ignored" }
   | { readonly kind: "invalid"; readonly id: JsonRpcId | null; readonly code: number; readonly message: string };
 
 const DEFAULT_INSTRUCTIONS =
@@ -369,7 +370,8 @@ export function classifyJsonRpcEnvelope(raw: unknown): JsonRpcEnvelope {
     const rawParams = hasParams ? raw["params"] : undefined;
     if (rawParams !== undefined && !isPlainObject(rawParams)) {
       if (!hasId) {
-        return { kind: "invalid", id: null, code: JSON_RPC_ERROR_CODES.invalidParams, message: "params must be an object" };
+        // JSON-RPC 2.0 §4.1 forbids replying to a notification, even with malformed params.
+        return { kind: "ignored" };
       }
       return {
         kind: "invalid",
@@ -800,6 +802,7 @@ export function createSmsMcpServer(
     switch (envelope.kind) {
       case "notification":
       case "response":
+      case "ignored":
         return undefined;
       case "invalid":
         return jsonRpcError(envelope.id, envelope.code, envelope.message);
@@ -866,6 +869,7 @@ export function createSmsMcpServer(
         switch (envelope.kind) {
           case "notification":
           case "response":
+          case "ignored":
             tasks[index] = Promise.resolve(undefined);
             break;
           case "invalid": {

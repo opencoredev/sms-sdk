@@ -213,6 +213,19 @@ describe("createSmsMcpHttpHandler", () => {
     );
     expect(notif.status).toBe(202);
 
+    // JSON-RPC 2.0 §4.1: notifications with non-object params still produce 202 and no reply body.
+    for (const badParams of [[1, 2], "bad", 42]) {
+      const badNotif = await handler(
+        new Request("https://mcp.example.com", {
+          method: "POST",
+          headers: { authorization: "Bearer ok", "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/custom", params: badParams }),
+        }),
+      );
+      expect(badNotif.status).toBe(202);
+      expect(await badNotif.text()).toBe("");
+    }
+
     const batch202506 = await handler(
       new Request("https://mcp.example.com", {
         method: "POST",

@@ -800,6 +800,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         }
         return { kind: "notification", raw };
       case "response":
+      case "ignored":
         return { kind: "none" };
       case "invalid":
         return { kind: "invalid", id: envelope.id, code: envelope.code, message: envelope.message };
@@ -963,6 +964,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         return;
       }
       case "response":
+      case "ignored":
         return;
       case "invalid": {
         if (envelope.id !== null) {

@@ -145,6 +145,9 @@ function parseHttpUrl(value: string, flagName: string): { readonly ok: true; rea
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       return { ok: false, message: `${flagName} must be an absolute http or https URL` };
     }
+    if (parsed.username.length > 0 || parsed.password.length > 0 || /^https?:[\\/]*[^\\/?#]*@/i.test(value)) {
+      return { ok: false, message: `${flagName} must not include embedded credentials` };
+    }
     return { ok: true, url: value };
   } catch {
     return { ok: false, message: `${flagName} must be an absolute http or https URL` };
