@@ -426,6 +426,24 @@ describe("sms.sendMany", () => {
         },
       });
       await expect(sms.sendMany([first], { signal: wrappedInFallback })).rejects.toBeInstanceOf(ConfigurationError);
+
+      // A custom `.then` property on a native signal must never be assimilated,
+      // and immediate synchronous mutation must not alter the snapshotted recipient.
+      const thenableAc = new AbortController();
+      Object.defineProperty(thenableAc.signal, "then", {
+        value: (resolve: (value: AbortSignal) => void) => resolve(new AbortController().signal),
+      });
+      thenableAc.abort(customReason);
+      const [thenableItem] = await sms.sendMany([first], { signal: thenableAc.signal });
+      expect(thenableItem?.ok).toBe(false);
+      expect(thenableItem?.ok === false && thenableItem.error instanceof SendAbortedError).toBe(true);
+
+      const mutableInput = { to: "+14155550101" as const, body: "snap" };
+      const liveAc = new AbortController();
+      const sendPromise = sms.send(mutableInput, { signal: liveAc.signal });
+      (mutableInput as { to: string }).to = "+14155550999";
+      await sendPromise;
+      expect(adapter.sent.at(-1)?.message.to).toBe("+14155550101");
     } finally {
       Object.defineProperty(AbortSignal, "any", { value: originalAny, configurable: true, writable: true });
     }

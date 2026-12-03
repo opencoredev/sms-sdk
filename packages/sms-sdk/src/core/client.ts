@@ -544,17 +544,23 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     if (!optionsIsRecord) {
       throw new ConfigurationError("send options must be an object.");
     }
-    const maybeSignal = requireOptionalSignal(rawSignal, "send");
-    const signal = maybeSignal instanceof Promise ? await maybeSignal : maybeSignal;
-    let input: SmsSendInput;
+    const resolvedSignal = requireOptionalSignal(rawSignal, "send");
+    let input: SmsSendInput | undefined;
+    let snapshotError: unknown;
+    let hasSnapshotError = false;
     try {
       if (!isRecord(rawInput)) {
         throw issueToError(MESSAGE_NOT_OBJECT_ISSUE);
       }
       input = snapshotSendInput(rawInput, names);
     } catch (error) {
-      if (error instanceof InvalidMessageError) {
-        throw error;
+      snapshotError = error;
+      hasSnapshotError = true;
+    }
+    const signal = resolvedSignal.sync ? resolvedSignal.signal : (await resolvedSignal.promise).signal;
+    if (hasSnapshotError || input === undefined) {
+      if (snapshotError instanceof InvalidMessageError) {
+        throw snapshotError;
       }
       throw issueToError(MESSAGE_NOT_OBJECT_ISSUE);
     }
@@ -1102,8 +1108,8 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     if (!optionsIsRecord) {
       throw new ConfigurationError("getMessage options must be an object.");
     }
-    const maybeSignal = requireOptionalSignal(rawSignal, "getMessage");
-    const signal = maybeSignal instanceof Promise ? await maybeSignal : maybeSignal;
+    const resolvedSignal = requireOptionalSignal(rawSignal, "getMessage");
+    const signal = resolvedSignal.sync ? resolvedSignal.signal : (await resolvedSignal.promise).signal;
     if (rawAdapter !== undefined && typeof rawAdapter !== "string") {
       throw new ConfigurationError("getMessage adapter must be a string.");
     }
@@ -1190,14 +1196,16 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
         `sendMany concurrency must be an integer from 1 to ${MAX_SEND_MANY_CONCURRENCY}.`,
       );
     }
-    const maybeSignal = requireOptionalSignal(rawSignal, "sendMany");
-    const signal = maybeSignal instanceof Promise ? await maybeSignal : maybeSignal;
+    const resolvedSignal = requireOptionalSignal(rawSignal, "sendMany");
 
     if (length === 0) {
+      if (!resolvedSignal.sync) {
+        await resolvedSignal.promise;
+      }
       return [];
     }
-    if (signal !== undefined && isSignalAborted(signal)) {
-      const reason = readSignalReason(signal);
+    if (resolvedSignal.sync && resolvedSignal.signal !== undefined && isSignalAborted(resolvedSignal.signal)) {
+      const reason = readSignalReason(resolvedSignal.signal);
       return Array.from({ length }, (_, index) => ({
         ok: false as const,
         index,
@@ -1206,36 +1214,58 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     }
 
     // Snapshot every slot upfront by numeric index (bypassing custom iterators)
-    // so caller mutations while earlier items send cannot alter queued recipients
-    // or bodies, and an unreadable slot fails only itself.
+    // synchronously before any await so caller mutations cannot alter queued
+    // recipients or bodies, and an unreadable slot fails only itself.
     type BatchEntry =
       | { readonly kind: "ok"; readonly index: number; readonly input: SmsSendInput }
       | { readonly kind: "error"; readonly index: number; readonly error: SmsError };
 
-    const entries: BatchEntry[] = [];
-    for (let index = 0; index < length; index += 1) {
-      if (signal !== undefined && isSignalAborted(signal)) {
-        entries.push({ kind: "error", index, error: new SendAbortedError([], readSignalReason(signal)) });
-        continue;
-      }
+    const syncSignal = resolvedSignal.sync ? resolvedSignal.signal : undefined;
+    let preAbortedBeforeSnapshot = false;
+    if (!resolvedSignal.sync && rawSignal !== undefined) {
       try {
-        const rawItem: unknown = rawInputs[index];
-        if (!isRecord(rawItem)) {
-          entries.push({ kind: "error", index, error: issueToError(MESSAGE_NOT_OBJECT_ISSUE) });
-        } else {
+        preAbortedBeforeSnapshot = isSignalAborted(rawSignal);
+      } catch {
+        throw new ConfigurationError("sendMany signal must be an AbortSignal.");
+      }
+    }
+
+    const entries: BatchEntry[] = [];
+    if (!preAbortedBeforeSnapshot) {
+      for (let index = 0; index < length; index += 1) {
+        if (syncSignal !== undefined && isSignalAborted(syncSignal)) {
+          entries.push({ kind: "error", index, error: new SendAbortedError([], readSignalReason(syncSignal)) });
+          continue;
+        }
+        try {
+          const rawItem: unknown = rawInputs[index];
+          if (!isRecord(rawItem)) {
+            entries.push({ kind: "error", index, error: issueToError(MESSAGE_NOT_OBJECT_ISSUE) });
+          } else {
+            entries.push({
+              kind: "ok",
+              index,
+              input: snapshotSendInput(rawItem as SmsSendInput, names),
+            });
+          }
+        } catch (error) {
           entries.push({
-            kind: "ok",
+            kind: "error",
             index,
-            input: snapshotSendInput(rawItem as SmsSendInput, names),
+            error: isInvalidMessageError(error) ? error : issueToError(MESSAGE_NOT_OBJECT_ISSUE),
           });
         }
-      } catch (error) {
-        entries.push({
-          kind: "error",
-          index,
-          error: isInvalidMessageError(error) ? error : issueToError(MESSAGE_NOT_OBJECT_ISSUE),
-        });
       }
+    }
+
+    const signal = resolvedSignal.sync ? resolvedSignal.signal : (await resolvedSignal.promise).signal;
+    if (preAbortedBeforeSnapshot && signal !== undefined && isSignalAborted(signal)) {
+      const reason = readSignalReason(signal);
+      return Array.from({ length }, (_, index) => ({
+        ok: false as const,
+        index,
+        error: new SendAbortedError([], reason),
+      }));
     }
 
     const results: SmsSendManyItemResult[] = Array.from({ length });
@@ -1556,6 +1586,8 @@ function readSignalReason(signal: AbortSignal): unknown {
     : signal.reason;
 }
 
+let nodeIsProxyLoaded = false;
+let cachedNodeIsProxy: ((value: unknown) => boolean) | undefined;
 let nodeIsProxyPromise: Promise<((value: unknown) => boolean) | undefined> | undefined;
 
 function getNodeIsProxy(): Promise<((value: unknown) => boolean) | undefined> {
@@ -1564,17 +1596,31 @@ function getNodeIsProxy(): Promise<((value: unknown) => boolean) | undefined> {
   }
   const proc = (globalThis as { readonly process?: { readonly versions?: { readonly node?: unknown } } }).process;
   if (typeof proc?.versions?.node !== "string") {
+    nodeIsProxyLoaded = true;
     nodeIsProxyPromise = Promise.resolve(undefined);
     return nodeIsProxyPromise;
   }
   const specifier = "node:" + "util";
   nodeIsProxyPromise = import(specifier)
-    .then((mod: { readonly types?: { readonly isProxy?: (value: unknown) => boolean } }) =>
-      typeof mod.types?.isProxy === "function" ? mod.types.isProxy : undefined,
-    )
-    .catch(() => undefined);
+    .then((mod: { readonly types?: { readonly isProxy?: (value: unknown) => boolean } }) => {
+      cachedNodeIsProxy = typeof mod.types?.isProxy === "function" ? mod.types.isProxy : undefined;
+      nodeIsProxyLoaded = true;
+      return cachedNodeIsProxy;
+    })
+    .catch(() => {
+      nodeIsProxyLoaded = true;
+      return undefined;
+    });
   return nodeIsProxyPromise;
 }
+
+if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any !== "function") {
+  void getNodeIsProxy();
+}
+
+type ResolvedOptionalSignal =
+  | { readonly sync: true; readonly signal: AbortSignal | undefined }
+  | { readonly sync: false; readonly promise: Promise<{ readonly signal: AbortSignal }> };
 
 function validateSignalShape(
   value: AbortSignal,
@@ -1603,32 +1649,52 @@ function validateSignalShape(
 function requireOptionalSignal(
   value: AbortSignal | undefined,
   method: "send" | "sendMany" | "getMessage",
-): AbortSignal | undefined | Promise<AbortSignal> {
+): ResolvedOptionalSignal {
   if (value === undefined) {
-    return undefined;
+    return { sync: true, signal: undefined };
   }
   if (typeof AbortSignal.any === "function") {
     try {
       validateSignalShape(value, method);
       // Detach from any caller Proxy by deriving a native AbortSignal.
-      return AbortSignal.any([value]);
+      return { sync: true, signal: AbortSignal.any([value]) };
     } catch {
       throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
     }
   }
   // Runtimes without AbortSignal.any (such as Node 20.0–20.2): reject Proxies
   // via node:util types.isProxy without creating a listener-holding bridge.
-  return getNodeIsProxy().then((isProxy) => {
+  if (nodeIsProxyLoaded) {
     try {
-      if (isProxy?.(value) === true) {
+      if (cachedNodeIsProxy?.(value) === true) {
         throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
       }
       validateSignalShape(value, method);
-      return value;
+      return { sync: true, signal: value };
     } catch {
       throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
     }
-  });
+  }
+  try {
+    validateSignalShape(value, method);
+  } catch {
+    throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
+  }
+  // Box the native signal so Promise resolution never assimilates a custom `.then` property.
+  return {
+    sync: false,
+    promise: getNodeIsProxy().then((isProxy) => {
+      try {
+        if (isProxy?.(value) === true) {
+          throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
+        }
+        validateSignalShape(value, method);
+        return { signal: value };
+      } catch {
+        throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
+      }
+    }),
+  };
 }
 
 function newId(): string {
