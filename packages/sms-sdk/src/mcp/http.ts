@@ -1,5 +1,5 @@
 import { ConfigurationError } from "../core/errors.js";
-import { InvalidUtf8Error, isRecord, readBoundedText } from "../core/http.js";
+import { InvalidUtf8Error, isRecord, readBoundedText, RequestAbortedError } from "../core/http.js";
 import {
   classifyJsonRpcEnvelope,
   encodeJsonRpcReply,
@@ -351,11 +351,18 @@ export function createSmsMcpHttpHandler(
       return response;
     }
 
+    if (request.signal.aborted) {
+      return new Response(null, { status: 499 });
+    }
+
     let authorized: unknown;
     try {
       authorized = await options.authorize(request);
     } catch {
       return jsonResponse(500, jsonRpcError(null, JSON_RPC_ERROR_CODES.internalError, "Authorization failed"));
+    }
+    if (request.signal.aborted) {
+      return new Response(null, { status: 499 });
     }
     if (authorized !== true) {
       return jsonResponse(401, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Unauthorized"));
@@ -386,15 +393,24 @@ export function createSmsMcpHttpHandler(
 
     let text: string | undefined;
     try {
+      if (request.signal.aborted) {
+        return new Response(null, { status: 499 });
+      }
       if (request.bodyUsed) {
         return jsonResponse(400, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Request body could not be read"));
       }
-      text = await readBoundedText(request, maxBodyBytes, { fatal: true });
+      text = await readBoundedText(request, maxBodyBytes, { fatal: true, signal: request.signal });
     } catch (error) {
+      if (error instanceof RequestAbortedError || request.signal.aborted) {
+        return new Response(null, { status: 499 });
+      }
       if (error instanceof InvalidUtf8Error) {
         return jsonResponse(400, jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
       }
       return jsonResponse(400, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Request body could not be read"));
+    }
+    if (request.signal.aborted) {
+      return new Response(null, { status: 499 });
     }
     if (text === undefined) {
       return jsonResponse(413, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Body too large"));
@@ -555,14 +571,17 @@ export function createSmsMcpHttpHandler(
       }
       const answered = settled.filter((entry): entry is EncodableEntry => entry !== undefined);
       if (answered.length === 0) {
-        return new Response(null, { status: 202 });
+        return new Response(null, { status: request.signal.aborted ? 499 : 202 });
       }
       return format === "sse" ? sseEntriesResponse(answered) : jsonEntriesResponse(200, answered, true);
     }
 
+    if (request.signal.aborted) {
+      return new Response(null, { status: 499 });
+    }
     const entry = await executePlanned(planSingle(message));
     if (entry === undefined) {
-      return new Response(null, { status: 202 });
+      return new Response(null, { status: request.signal.aborted ? 499 : 202 });
     }
     return format === "sse" ? sseEntriesResponse([entry]) : jsonEntriesResponse(200, [entry], false);
   };

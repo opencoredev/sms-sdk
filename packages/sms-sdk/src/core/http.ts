@@ -133,12 +133,29 @@ export class InvalidUtf8Error extends Error {
   }
 }
 
+/** Thrown by {@link readBoundedText} when the provided `AbortSignal` aborts. */
+export class RequestAbortedError extends Error {
+  constructor() {
+    super("Request was aborted.");
+    this.name = "RequestAbortedError";
+  }
+}
+
 /** Reads a response or request body as UTF-8, or returns `undefined` (and cancels the stream) once it passes `maxBytes`. */
 export async function readBoundedText(
   source: BoundedTextSource,
   maxBytes: number,
-  options?: { readonly fatal?: boolean },
+  options?: { readonly fatal?: boolean; readonly signal?: AbortSignal },
 ): Promise<string | undefined> {
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    try {
+      void Promise.resolve(source.body?.cancel?.()).catch(() => undefined);
+    } catch {
+      // Ignore cancel errors once the request is already aborted.
+    }
+    throw new RequestAbortedError();
+  }
   const declared = Number(source.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
     try {
@@ -154,36 +171,67 @@ export async function readBoundedText(
   const reader = source.body.getReader();
   const fatal = options?.fatal === true;
   const decoder = new TextDecoder("utf-8", { fatal });
+  let abortReject: ((error: Error) => void) | undefined;
+  const abortPromise =
+    signal === undefined
+      ? undefined
+      : new Promise<never>((_resolve, reject) => {
+          abortReject = reject;
+        });
+  abortPromise?.catch(() => undefined);
+  const onAbort = (): void => {
+    try {
+      void Promise.resolve(reader.cancel?.()).catch(() => undefined);
+    } catch {
+      // Ignore cancel errors once aborted.
+    }
+    abortReject?.(new RequestAbortedError());
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+
   let text = "";
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
+  try {
+    for (;;) {
+      if (signal?.aborted) {
+        throw new RequestAbortedError();
+      }
+      const readPromise = reader.read();
+      readPromise.catch(() => undefined);
+      const { done, value } =
+        abortPromise === undefined ? await readPromise : await Promise.race([readPromise, abortPromise]);
+      if (signal?.aborted) {
+        throw new RequestAbortedError();
+      }
+      if (done) {
+        try {
+          return text + decoder.decode();
+        } catch {
+          throw new InvalidUtf8Error();
+        }
+      }
+      total += intrinsicChunkByteLength(value);
+      if (total > maxBytes) {
+        try {
+          void Promise.resolve(reader.cancel?.()).catch(() => undefined);
+        } catch {
+          // Ignore cancel errors once the body is already rejected as oversized.
+        }
+        return undefined;
+      }
       try {
-        return text + decoder.decode();
+        text += decoder.decode(value, { stream: true });
       } catch {
+        try {
+          void Promise.resolve(reader.cancel?.()).catch(() => undefined);
+        } catch {
+          // Ignore cancel errors once invalid UTF-8 is rejected.
+        }
         throw new InvalidUtf8Error();
       }
     }
-    total += intrinsicChunkByteLength(value);
-    if (total > maxBytes) {
-      try {
-        void Promise.resolve(reader.cancel?.()).catch(() => undefined);
-      } catch {
-        // Ignore cancel errors once the body is already rejected as oversized.
-      }
-      return undefined;
-    }
-    try {
-      text += decoder.decode(value, { stream: true });
-    } catch {
-      try {
-        void Promise.resolve(reader.cancel?.()).catch(() => undefined);
-      } catch {
-        // Ignore cancel errors once invalid UTF-8 is rejected.
-      }
-      throw new InvalidUtf8Error();
-    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 

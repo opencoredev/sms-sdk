@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Writable } from "node:stream";
 import { ConfigurationError, createSmsClient } from "../../src/index.js";
+import { SDK_VERSION } from "../../src/version.js";
 import {
   createSmsMcpHttpHandler,
   createSmsMcpServer,
@@ -38,7 +39,7 @@ describe("createSmsMcpServer", () => {
       result: {
         protocolVersion: "2025-03-26",
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "sms-sdk" },
+        serverInfo: { name: "sms-sdk", version: SDK_VERSION },
       },
     });
 
@@ -329,7 +330,6 @@ describe("createSmsMcpHttpHandler", () => {
       maxBodyBytes: 256,
     });
 
-    // Disallowed origin -> 403
     const badOrigin = await handler(
       new Request("https://mcp.example.com", {
         method: "POST",
@@ -339,12 +339,10 @@ describe("createSmsMcpHttpHandler", () => {
     );
     expect(badOrigin.status).toBe(403);
 
-    // Wrong method -> 405
     const getReq = await handler(new Request("https://mcp.example.com", { method: "GET" }));
     expect(getReq.status).toBe(405);
     expect(getReq.headers.get("allow")).toBe("POST");
 
-    // Unauthorized -> 401
     const unauth = await handler(
       new Request("https://mcp.example.com", {
         method: "POST",
@@ -354,7 +352,6 @@ describe("createSmsMcpHttpHandler", () => {
     );
     expect(unauth.status).toBe(401);
 
-    // Unsupported protocol version -> 400
     const badVer = await handler(
       new Request("https://mcp.example.com", {
         method: "POST",
@@ -368,7 +365,6 @@ describe("createSmsMcpHttpHandler", () => {
     );
     expect(badVer.status).toBe(400);
 
-    // Wrong content-type -> 415
     const badType = await handler(
       new Request("https://mcp.example.com", {
         method: "POST",
@@ -378,7 +374,15 @@ describe("createSmsMcpHttpHandler", () => {
     );
     expect(badType.status).toBe(415);
 
-    // Oversized body -> 413
+    const bogusCt = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: { authorization: "Bearer ok", "content-type": "text/plain; note=application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" }),
+      }),
+    );
+    expect(bogusCt.status).toBe(415);
+
     const tooBig = await handler(
       new Request("https://mcp.example.com", {
         method: "POST",
@@ -388,7 +392,29 @@ describe("createSmsMcpHttpHandler", () => {
     );
     expect(tooBig.status).toBe(413);
 
-    // Valid JSON response
+    const failingAuth = createSmsMcpHttpHandler(server, {
+      authorize: async () => {
+        throw new Error("auth down");
+      },
+    });
+    const authErr = await failingAuth(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 14, method: "ping" }),
+      }),
+    );
+    expect(authErr.status).toBe(500);
+  });
+
+  test("negotiates JSON and SSE responses via Accept headers including representation parameters", async () => {
+    const sms = createSmsClient({ adapters: [memory()] });
+    const server = createSmsMcpServer(sms);
+    const handler = createSmsMcpHttpHandler(server, {
+      authorize: (req) => req.headers.get("authorization") === "Bearer ok",
+      allowedOrigins: ["https://app.example.com"],
+    });
+
     const okJson = await handler(
       new Request("https://mcp.example.com", {
         method: "POST",
@@ -403,7 +429,6 @@ describe("createSmsMcpHttpHandler", () => {
     expect(okJson.status).toBe(200);
     expect(await okJson.json()).toEqual({ jsonrpc: "2.0", id: 7, result: {} });
 
-    // Valid SSE response when Accept requests only text/event-stream
     const okSse = await handler(
       new Request("https://mcp.example.com", {
         method: "POST",
@@ -419,27 +444,6 @@ describe("createSmsMcpHttpHandler", () => {
     expect(okSse.headers.get("content-type")).toBe("text/event-stream");
     expect(await okSse.text()).toContain('data: {"jsonrpc":"2.0","id":8,"result":{}}');
 
-    // Notification -> 202
-    const notif = await handler(
-      new Request("https://mcp.example.com", {
-        method: "POST",
-        headers: { authorization: "Bearer ok", "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
-      }),
-    );
-    expect(notif.status).toBe(202);
-
-    // Content-Type media-type essence check rejects text/plain; note=application/json -> 415
-    const bogusCt = await handler(
-      new Request("https://mcp.example.com", {
-        method: "POST",
-        headers: { authorization: "Bearer ok", "content-type": "text/plain; note=application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" }),
-      }),
-    );
-    expect(bogusCt.status).toBe(415);
-
-    // Accept quality negotiation: application/json;q=0, text/event-stream -> SSE
     const qSse = await handler(
       new Request("https://mcp.example.com", {
         method: "POST",
@@ -454,7 +458,6 @@ describe("createSmsMcpHttpHandler", () => {
     expect(qSse.status).toBe(200);
     expect(qSse.headers.get("content-type")).toBe("text/event-stream");
 
-    // Unacceptable Accept -> 406
     const notAcc = await handler(
       new Request("https://mcp.example.com", {
         method: "POST",
@@ -464,45 +467,6 @@ describe("createSmsMcpHttpHandler", () => {
     );
     expect(notAcc.status).toBe(406);
 
-    // 2025-06-18 rejects batch requests -> 400
-    const batch202506 = await handler(
-      new Request("https://mcp.example.com", {
-        method: "POST",
-        headers: {
-          authorization: "Bearer ok",
-          "content-type": "application/json",
-          "mcp-protocol-version": "2025-06-18",
-        },
-        body: JSON.stringify([{ jsonrpc: "2.0", id: 12, method: "ping" }]),
-      }),
-    );
-    expect(batch202506.status).toBe(400);
-
-    // Already-consumed body -> 400
-    const consumed = new Request("https://mcp.example.com", {
-      method: "POST",
-      headers: { authorization: "Bearer ok", "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 13, method: "ping" }),
-    });
-    await consumed.text();
-    expect((await handler(consumed)).status).toBe(400);
-
-    // Throwing authorize -> 500
-    const failingAuth = createSmsMcpHttpHandler(server, {
-      authorize: async () => {
-        throw new Error("auth down");
-      },
-    });
-    const authErr = await failingAuth(
-      new Request("https://mcp.example.com", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 14, method: "ping" }),
-      }),
-    );
-    expect(authErr.status).toBe(500);
-
-    // Accept representation parameter negotiation (RFC 9110 §12.5.1).
     const isoJson = await handler(
       new Request("https://mcp.example.com", {
         method: "POST",
@@ -545,9 +509,135 @@ describe("createSmsMcpHttpHandler", () => {
     expect(quotedUtf8.status).toBe(200);
     expect(quotedUtf8.headers.get("content-type")).toContain("application/json");
   });
+
+  test("handles notifications, rejects 2025-06-18 batches, and guards already-consumed bodies", async () => {
+    const sms = createSmsClient({ adapters: [memory()] });
+    const server = createSmsMcpServer(sms);
+    const handler = createSmsMcpHttpHandler(server, {
+      authorize: (req) => req.headers.get("authorization") === "Bearer ok",
+    });
+
+    const notif = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: { authorization: "Bearer ok", "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      }),
+    );
+    expect(notif.status).toBe(202);
+
+    const batch202506 = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer ok",
+          "content-type": "application/json",
+          "mcp-protocol-version": "2025-06-18",
+        },
+        body: JSON.stringify([{ jsonrpc: "2.0", id: 12, method: "ping" }]),
+      }),
+    );
+    expect(batch202506.status).toBe(400);
+
+    const consumed = new Request("https://mcp.example.com", {
+      method: "POST",
+      headers: { authorization: "Bearer ok", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 13, method: "ping" }),
+    });
+    await consumed.text();
+    expect((await handler(consumed)).status).toBe(400);
+  });
+
+  test("aborts cleanly before auth, during body reading, and before single-request dispatch", async () => {
+    let authCalls = 0;
+    let handleCalls = 0;
+    const handler = createSmsMcpHttpHandler(
+      {
+        async handle() {
+          handleCalls += 1;
+          return { jsonrpc: "2.0", id: 1, result: {} };
+        },
+      },
+      {
+        authorize: () => {
+          authCalls += 1;
+          return true;
+        },
+      },
+    );
+
+    // 1. Pre-aborted single request never runs authorize or server.handle.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const res1 = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        signal: preAborted.signal,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      }),
+    );
+    expect(res1.status).toBe(499);
+    expect(authCalls).toBe(0);
+    expect(handleCalls).toBe(0);
+
+    // 2. Aborting during a stalled body stream cancels reading immediately without hanging.
+    const midRead = new AbortController();
+    let streamCancelled = false;
+    const stalledStream = new ReadableStream<Uint8Array>({
+      start() {},
+      cancel() {
+        streamCancelled = true;
+      },
+    });
+    const pendingRes = handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        signal: midRead.signal,
+        headers: { "content-type": "application/json" },
+        body: stalledStream,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    midRead.abort();
+    const res2 = await Promise.race([
+      pendingRes,
+      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error("timed out waiting for abort")), 200)),
+    ]);
+    expect(res2.status).toBe(499);
+    expect(streamCancelled).toBe(true);
+    expect(handleCalls).toBe(0);
+
+    // 3. Aborting during async authorize stops before body read or dispatch.
+    const duringAuth = new AbortController();
+    const authAbortHandler = createSmsMcpHttpHandler(
+      {
+        async handle() {
+          handleCalls += 1;
+          return { jsonrpc: "2.0", id: 2, result: {} };
+        },
+      },
+      {
+        authorize: async () => {
+          duringAuth.abort();
+          return true;
+        },
+      },
+    );
+    const res3 = await authAbortHandler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        signal: duringAuth.signal,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+      }),
+    );
+    expect(res3.status).toBe(499);
+    expect(handleCalls).toBe(0);
+  });
 });
 
-describe("MCP round-2 hardening regressions", () => {
+describe("MCP protocol and transport boundary behavior", () => {
   test("rejects malformed JSON-RPC error responses, non-integer validityPeriodSec, and isolates throwing batch slots", async () => {
     const adapter = memory();
     const sms = createSmsClient({ adapters: [adapter] });
@@ -1774,10 +1864,11 @@ describe("MCP round-2 hardening regressions", () => {
     await pendingAbort;
     expect(startedIds).toEqual([1]);
   });
+});
 
-  test("createStdioLineWriter handles backpressure drain, premature close, stream errors, and safe dispose", async () => {
+describe("createStdioLineWriter lifecycle", () => {
+  test("validates stream shape and requires off or removeListener", () => {
     expect(() => createStdioLineWriter(null as unknown as StdioWritableStream)).toThrow(ConfigurationError);
-    // Stream missing both off and removeListener must be rejected.
     expect(() =>
       createStdioLineWriter({
         write: () => true,
@@ -1785,7 +1876,9 @@ describe("MCP round-2 hardening regressions", () => {
         once: () => undefined,
       } as unknown as StdioWritableStream),
     ).toThrow(ConfigurationError);
+  });
 
+  test("waits for both callback and drain under backpressure and forwards stream errors once", async () => {
     const errorListeners = new Set<(error: Error) => void>();
     const closeListeners = new Set<() => void>();
     const drainListeners = new Set<() => void>();
@@ -1833,11 +1926,9 @@ describe("MCP round-2 hardening regressions", () => {
     expect(errorListeners.size).toBe(1);
     expect(closeListeners.size).toBe(1);
 
-    // Immediate write settles cleanly.
     await writer("line-1\n");
     expect(written).toEqual(["line-1\n"]);
 
-    // Backpressured write waits for both callback and drain.
     nextOk = false;
     let settled = false;
     const second = writer("line-2\n").then(() => {
@@ -1859,7 +1950,6 @@ describe("MCP round-2 hardening regressions", () => {
     expect(settled).toBe(true);
     expect(drainListeners.size).toBe(0);
 
-    // Stream error rejects in-flight and subsequent writes and invokes onError once.
     const third = writer("line-3\n");
     const epipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
     for (const listener of errorListeners) {
@@ -1870,22 +1960,24 @@ describe("MCP round-2 hardening regressions", () => {
     expect(writer.error()).toBe(epipe);
     expect(observedErrors).toEqual([epipe]);
 
-    // Finish the deferred callback from line-3 so dispose detaches cleanly.
     deferCallback?.(null);
     writer.dispose();
     expect(errorListeners.size).toBe(0);
     expect(closeListeners.size).toBe(0);
+  });
 
-    // Disposing a healthy writer detaches its listeners synchronously and rejects future writes.
-    const writer2 = createStdioLineWriter(fakeStream);
-    expect(errorListeners.size).toBe(1);
-    expect(closeListeners.size).toBe(1);
-    writer2.dispose();
-    expect(errorListeners.size).toBe(0);
-    expect(closeListeners.size).toBe(0);
-    await expect(writer2("after-dispose\n")).rejects.toThrow("disposed");
+  test("detaches listeners synchronously on idle dispose and rejects later writes", async () => {
+    const writable = new Writable({ write(_c, _e, cb) { cb(null); } });
+    const writer = createStdioLineWriter(writable);
+    expect(writable.listenerCount("error")).toBe(1);
+    expect(writable.listenerCount("close")).toBe(1);
+    writer.dispose();
+    expect(writable.listenerCount("error")).toBe(0);
+    expect(writable.listenerCount("close")).toBe(0);
+    await expect(writer("after-dispose\n")).rejects.toThrow("disposed");
+  });
 
-    // Premature close on a backpressured Writable rejects pending writes and detaches drain.
+  test("rejects backpressured and subsequent writes when Writable closes prematurely", async () => {
     const closingWritable = new Writable({
       highWaterMark: 1,
       write(_chunk, _enc, cb) {
@@ -1901,12 +1993,12 @@ describe("MCP round-2 hardening regressions", () => {
     expect(closingWritable.listenerCount("error")).toBe(0);
     expect(closingWritable.listenerCount("close")).toBe(0);
 
-    // Already-destroyed Writable fails immediately without hanging.
     const deadWriter = createStdioLineWriter(closingWritable);
     await expect(deadWriter("more\n")).rejects.toThrow("closed");
     deadWriter.dispose();
+  });
 
-    // Disposing in finally after a write callback error absorbs Node's queued 'error' event without crashing.
+  test("absorbs queued EPIPE error when disposed in finally after write callback failure", async () => {
     const epipeWritable = new Writable({
       write(_chunk, _enc, cb) {
         queueMicrotask(() => cb(Object.assign(new Error("write EPIPE"), { code: "EPIPE" })));
@@ -1921,8 +2013,9 @@ describe("MCP round-2 hardening regressions", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(epipeWritable.listenerCount("error")).toBe(0);
     expect(epipeWritable.listenerCount("close")).toBe(0);
+  });
 
-    // Disposing while a write callback is still pending also absorbs a late error without crashing.
+  test("absorbs late EPIPE error when disposed while a write callback is still pending", async () => {
     let finishPending!: (err?: Error | null) => void;
     const lateErrorWritable = new Writable({
       write(_chunk, _enc, cb) {
@@ -1937,9 +2030,11 @@ describe("MCP round-2 hardening regressions", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(lateErrorWritable.listenerCount("error")).toBe(0);
     expect(lateErrorWritable.listenerCount("close")).toBe(0);
+  });
 
-    // Async _destroy (both emitClose: true and false) keeps the error listener until destruction emits EPIPE.
-    for (const emitClose of [true, false]) {
+  test.each([true, false])(
+    "holds error listener across async _destroy failure after write error (emitClose=%s)",
+    async (emitClose) => {
       const asyncDestroyWritable = new Writable({
         emitClose,
         write(_chunk, _enc, cb) {
@@ -1958,30 +2053,31 @@ describe("MCP round-2 hardening regressions", () => {
       await new Promise((resolve) => setTimeout(resolve, 60));
       expect(asyncDestroyWritable.listenerCount("error")).toBe(0);
       expect(asyncDestroyWritable.listenerCount("close")).toBe(0);
-    }
+    },
+  );
 
-    // Idle destroy(error) before or after creating the writer still absorbs the queued error on dispose.
-    {
-      const idleWritable = new Writable({ write(_c, _e, cb) { cb(null); } });
-      const idleWriter = createStdioLineWriter(idleWritable);
-      idleWritable.destroy(Object.assign(new Error("idle EPIPE"), { code: "EPIPE" }));
-      idleWriter.dispose();
+  test.each([false, true])(
+    "absorbs queued error from idle destroy(error) on dispose (createdLate=%s)",
+    async (createdLate) => {
+      const writable = new Writable({ write(_c, _e, cb) { cb(null); } });
+      let writer: ReturnType<typeof createStdioLineWriter>;
+      if (!createdLate) {
+        writer = createStdioLineWriter(writable);
+      }
+      writable.destroy(Object.assign(new Error("idle EPIPE"), { code: "EPIPE" }));
+      if (createdLate) {
+        writer = createStdioLineWriter(writable);
+      }
+      writer!.dispose();
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(idleWritable.listenerCount("error")).toBe(0);
-      expect(idleWritable.listenerCount("close")).toBe(0);
-    }
-    {
-      const lateCreatedWritable = new Writable({ write(_c, _e, cb) { cb(null); } });
-      lateCreatedWritable.destroy(Object.assign(new Error("late created EPIPE"), { code: "EPIPE" }));
-      const lateCreatedWriter = createStdioLineWriter(lateCreatedWritable);
-      lateCreatedWriter.dispose();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(lateCreatedWritable.listenerCount("error")).toBe(0);
-      expect(lateCreatedWritable.listenerCount("close")).toBe(0);
-    }
+      expect(writable.listenerCount("error")).toBe(0);
+      expect(writable.listenerCount("close")).toBe(0);
+    },
+  );
 
-    // Backpressured Writable terminated without a close event (autoDestroy: false end() or emitClose: false destroy()).
-    for (const mode of ["finish", "no-close"] as const) {
+  test.each(["finish", "no-close"] as const)(
+    "rejects backpressured write when Writable terminates without close (%s)",
+    async (mode) => {
       let releaseWrite!: () => void;
       const noCloseWritable = new Writable({
         highWaterMark: 1,
@@ -2005,10 +2101,12 @@ describe("MCP round-2 hardening regressions", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(noCloseWritable.listenerCount("error")).toBe(0);
       expect(noCloseWritable.listenerCount("close")).toBe(0);
-    }
+    },
+  );
 
-    // Idle clean destroy() followed by dispose() absorbs an error produced by async _destroy (with or without emitClose).
-    for (const emitClose of [true, false]) {
+  test.each([true, false])(
+    "holds error listener across clean destroy() whose async _destroy fails (emitClose=%s)",
+    async (emitClose) => {
       const cleanDestroyFails = new Writable({
         emitClose,
         write(_c, _e, cb) {
@@ -2024,74 +2122,71 @@ describe("MCP round-2 hardening regressions", () => {
       await new Promise((resolve) => setTimeout(resolve, 60));
       expect(cleanDestroyFails.listenerCount("error")).toBe(0);
       expect(cleanDestroyFails.listenerCount("close")).toBe(0);
-    }
+    },
+  );
 
-    // Idle clean destroy() with emitClose: false that finishes cleanly still releases listeners after teardown.
-    {
-      const cleanDestroyOk = new Writable({
-        emitClose: false,
-        write(_c, _e, cb) {
-          cb(null);
-        },
-        destroy(err, cb) {
-          setTimeout(() => cb(err), 30);
-        },
-      });
-      const w = createStdioLineWriter(cleanDestroyOk);
-      cleanDestroyOk.destroy();
-      w.dispose();
-      await new Promise((resolve) => setTimeout(resolve, 70));
-      expect(cleanDestroyOk.listenerCount("error")).toBe(0);
-      expect(cleanDestroyOk.listenerCount("close")).toBe(0);
-    }
+  test("releases listeners after clean emitClose:false async _destroy completes", async () => {
+    const cleanDestroyOk = new Writable({
+      emitClose: false,
+      write(_c, _e, cb) {
+        cb(null);
+      },
+      destroy(err, cb) {
+        setTimeout(() => cb(err), 30);
+      },
+    });
+    const w = createStdioLineWriter(cleanDestroyOk);
+    cleanDestroyOk.destroy();
+    w.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    expect(cleanDestroyOk.listenerCount("error")).toBe(0);
+    expect(cleanDestroyOk.listenerCount("close")).toBe(0);
+  });
 
-    // Already-errored autoDestroy: false Writable releases listeners after one-turn fallback on dispose().
-    {
-      const alreadyErrored = new Writable({
-        autoDestroy: false,
-        write(_c, _e, cb) {
-          cb(new Error("earlier write error"));
-        },
-      });
-      const firstError = new Promise<void>((resolve) => {
-        alreadyErrored.once("error", () => resolve());
-      });
-      alreadyErrored.write("x", () => {});
-      await firstError;
-      const w = createStdioLineWriter(alreadyErrored);
-      w.dispose();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(alreadyErrored.listenerCount("error")).toBe(0);
-      expect(alreadyErrored.listenerCount("close")).toBe(0);
-    }
+  test("releases listeners on already-errored autoDestroy:false stream via one-turn fallback", async () => {
+    const alreadyErrored = new Writable({
+      autoDestroy: false,
+      write(_c, _e, cb) {
+        cb(new Error("earlier write error"));
+      },
+    });
+    const firstError = new Promise<void>((resolve) => {
+      alreadyErrored.once("error", () => resolve());
+    });
+    alreadyErrored.write("x", () => {});
+    await firstError;
+    const w = createStdioLineWriter(alreadyErrored);
+    w.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(alreadyErrored.listenerCount("error")).toBe(0);
+    expect(alreadyErrored.listenerCount("close")).toBe(0);
+  });
 
-    // Ending normally after disposing a backpressured autoDestroy: false writer does not spuriously invoke onError.
-    {
-      let releaseWrite!: () => void;
-      const normalEnd = new Writable({
-        highWaterMark: 1,
-        autoDestroy: false,
-        write(_c, _e, cb) {
-          releaseWrite = () => cb(null);
-        },
-      });
-      const observerCalls: Error[] = [];
-      const w = createStdioLineWriter(normalEnd, {
-        onError: (err) => {
-          observerCalls.push(err);
-        },
-      });
-      const pending = w("12345\n");
-      w.dispose();
-      await expect(pending).rejects.toThrow("disposed");
-      normalEnd.end();
-      releaseWrite();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(observerCalls).toEqual([]);
-      expect(w.error()).toBeUndefined();
-      expect(normalEnd.listenerCount("drain")).toBe(0);
-      expect(normalEnd.listenerCount("error")).toBe(0);
-      expect(normalEnd.listenerCount("close")).toBe(0);
-    }
+  test("does not invoke onError when a disposed backpressured autoDestroy:false writer ends normally", async () => {
+    let releaseWrite!: () => void;
+    const normalEnd = new Writable({
+      highWaterMark: 1,
+      autoDestroy: false,
+      write(_c, _e, cb) {
+        releaseWrite = () => cb(null);
+      },
+    });
+    const observerCalls: Error[] = [];
+    const w = createStdioLineWriter(normalEnd, {
+      onError: (err) => {
+        observerCalls.push(err);
+      },
+    });
+    const pending = w("12345\n");
+    w.dispose();
+    await expect(pending).rejects.toThrow("disposed");
+    normalEnd.end();
+    releaseWrite();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(observerCalls).toEqual([]);
+    expect(w.error()).toBeUndefined();
+    expect(normalEnd.listenerCount("drain")).toBe(0);
+    expect(normalEnd.listenerCount("error")).toBe(0);
+    expect(normalEnd.listenerCount("close")).toBe(0);
   });
 });
