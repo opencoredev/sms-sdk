@@ -171,6 +171,7 @@ export async function readBoundedText(
   const reader = source.body.getReader();
   const fatal = options?.fatal === true;
   const decoder = new TextDecoder("utf-8", { fatal });
+  let aborted = false;
   let abortReject: ((error: Error) => void) | undefined;
   const abortPromise =
     signal === undefined
@@ -180,6 +181,7 @@ export async function readBoundedText(
         });
   abortPromise?.catch(() => undefined);
   const onAbort = (): void => {
+    aborted = true;
     try {
       void Promise.resolve(reader.cancel?.()).catch(() => undefined);
     } catch {
@@ -189,18 +191,15 @@ export async function readBoundedText(
   };
   signal?.addEventListener("abort", onAbort, { once: true });
 
-  let text = "";
-  let total = 0;
-  try {
+  const readAll = async (): Promise<string | undefined> => {
+    let text = "";
+    let total = 0;
     for (;;) {
-      if (signal?.aborted) {
+      if (aborted || signal?.aborted) {
         throw new RequestAbortedError();
       }
-      const readPromise = reader.read();
-      readPromise.catch(() => undefined);
-      const { done, value } =
-        abortPromise === undefined ? await readPromise : await Promise.race([readPromise, abortPromise]);
-      if (signal?.aborted) {
+      const { done, value } = await reader.read();
+      if (aborted || signal?.aborted) {
         throw new RequestAbortedError();
       }
       if (done) {
@@ -230,6 +229,15 @@ export async function readBoundedText(
         throw new InvalidUtf8Error();
       }
     }
+  };
+
+  try {
+    if (abortPromise === undefined) {
+      return await readAll();
+    }
+    const readPromise = readAll();
+    readPromise.catch(() => undefined);
+    return await Promise.race([readPromise, abortPromise]);
   } finally {
     signal?.removeEventListener("abort", onAbort);
   }

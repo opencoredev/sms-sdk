@@ -566,18 +566,26 @@ describe("createSmsMcpHttpHandler", () => {
       },
     );
 
-    // 1. Pre-aborted single request never runs authorize or server.handle.
+    // 1. Pre-aborted streaming POST cancels the unread body and never runs authorize or server.handle.
     const preAborted = new AbortController();
     preAborted.abort();
+    let preAbortedCancelled = false;
+    const preAbortedBody = new ReadableStream<Uint8Array>({
+      start() {},
+      cancel() {
+        preAbortedCancelled = true;
+      },
+    });
     const res1 = await handler(
       new Request("https://mcp.example.com", {
         method: "POST",
         signal: preAborted.signal,
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        body: preAbortedBody,
       }),
     );
     expect(res1.status).toBe(499);
+    expect(preAbortedCancelled).toBe(true);
     expect(authCalls).toBe(0);
     expect(handleCalls).toBe(0);
 
@@ -608,9 +616,10 @@ describe("createSmsMcpHttpHandler", () => {
     expect(streamCancelled).toBe(true);
     expect(handleCalls).toBe(0);
 
-    // 3. Aborting during async authorize stops before body read or dispatch.
-    const duringAuth = new AbortController();
-    const authAbortHandler = createSmsMcpHttpHandler(
+    // 3. Aborting during a stalled or abort-rejecting authorize returns 499 immediately (never 500 or hang).
+    const stalledAuthAc = new AbortController();
+    let stalledAuthBodyCancelled = false;
+    const stalledAuthHandler = createSmsMcpHttpHandler(
       {
         async handle() {
           handleCalls += 1;
@@ -618,21 +627,56 @@ describe("createSmsMcpHttpHandler", () => {
         },
       },
       {
+        authorize: () => new Promise<boolean>(() => {}),
+      },
+    );
+    const pendingStalledAuth = stalledAuthHandler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        signal: stalledAuthAc.signal,
+        headers: { "content-type": "application/json" },
+        body: new ReadableStream<Uint8Array>({
+          start() {},
+          cancel() {
+            stalledAuthBodyCancelled = true;
+          },
+        }),
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    stalledAuthAc.abort();
+    const res3 = await Promise.race([
+      pendingStalledAuth,
+      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error("stalled auth hung")), 200)),
+    ]);
+    expect(res3.status).toBe(499);
+    expect(stalledAuthBodyCancelled).toBe(true);
+    expect(handleCalls).toBe(0);
+
+    const rejectingAuthAc = new AbortController();
+    const rejectingAuthHandler = createSmsMcpHttpHandler(
+      {
+        async handle() {
+          handleCalls += 1;
+          return { jsonrpc: "2.0", id: 3, result: {} };
+        },
+      },
+      {
         authorize: async () => {
-          duringAuth.abort();
-          return true;
+          rejectingAuthAc.abort();
+          throw new Error("aborted during auth");
         },
       },
     );
-    const res3 = await authAbortHandler(
+    const res4 = await rejectingAuthHandler(
       new Request("https://mcp.example.com", {
         method: "POST",
-        signal: duringAuth.signal,
+        signal: rejectingAuthAc.signal,
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "ping" }),
       }),
     );
-    expect(res3.status).toBe(499);
+    expect(res4.status).toBe(499);
     expect(handleCalls).toBe(0);
   });
 });

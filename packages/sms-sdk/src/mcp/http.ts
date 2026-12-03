@@ -351,18 +351,44 @@ export function createSmsMcpHttpHandler(
       return response;
     }
 
-    if (request.signal.aborted) {
+    const abortedResponse = (): Response => {
+      if (!request.bodyUsed && request.body !== null) {
+        try {
+          void Promise.resolve(request.body.cancel()).catch(() => undefined);
+        } catch {
+          // Ignore cancel errors on already-locked or closed bodies.
+        }
+      }
       return new Response(null, { status: 499 });
+    };
+
+    if (request.signal.aborted) {
+      return abortedResponse();
     }
 
     let authorized: unknown;
+    let onAuthAbort: (() => void) | undefined;
     try {
-      authorized = await options.authorize(request);
-    } catch {
+      const authPromise = Promise.resolve().then(() => options.authorize(request));
+      authPromise.catch(() => undefined);
+      const authAbort = new Promise<never>((_resolve, reject) => {
+        onAuthAbort = () => reject(new RequestAbortedError());
+        request.signal.addEventListener("abort", onAuthAbort, { once: true });
+      });
+      authAbort.catch(() => undefined);
+      authorized = await Promise.race([authPromise, authAbort]);
+    } catch (error) {
+      if (error instanceof RequestAbortedError || request.signal.aborted) {
+        return abortedResponse();
+      }
       return jsonResponse(500, jsonRpcError(null, JSON_RPC_ERROR_CODES.internalError, "Authorization failed"));
+    } finally {
+      if (onAuthAbort !== undefined) {
+        request.signal.removeEventListener("abort", onAuthAbort);
+      }
     }
     if (request.signal.aborted) {
-      return new Response(null, { status: 499 });
+      return abortedResponse();
     }
     if (authorized !== true) {
       return jsonResponse(401, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Unauthorized"));
@@ -394,7 +420,7 @@ export function createSmsMcpHttpHandler(
     let text: string | undefined;
     try {
       if (request.signal.aborted) {
-        return new Response(null, { status: 499 });
+        return abortedResponse();
       }
       if (request.bodyUsed) {
         return jsonResponse(400, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Request body could not be read"));
@@ -402,7 +428,7 @@ export function createSmsMcpHttpHandler(
       text = await readBoundedText(request, maxBodyBytes, { fatal: true, signal: request.signal });
     } catch (error) {
       if (error instanceof RequestAbortedError || request.signal.aborted) {
-        return new Response(null, { status: 499 });
+        return abortedResponse();
       }
       if (error instanceof InvalidUtf8Error) {
         return jsonResponse(400, jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
@@ -410,7 +436,7 @@ export function createSmsMcpHttpHandler(
       return jsonResponse(400, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Request body could not be read"));
     }
     if (request.signal.aborted) {
-      return new Response(null, { status: 499 });
+      return abortedResponse();
     }
     if (text === undefined) {
       return jsonResponse(413, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Body too large"));
@@ -577,7 +603,7 @@ export function createSmsMcpHttpHandler(
     }
 
     if (request.signal.aborted) {
-      return new Response(null, { status: 499 });
+      return abortedResponse();
     }
     const entry = await executePlanned(planSingle(message));
     if (entry === undefined) {
