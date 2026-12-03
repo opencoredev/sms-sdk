@@ -1,25 +1,25 @@
 ---
-title: "How to send an SMS from TypeScript or Node.js through an API"
+title: "How to send SMS from TypeScript or Node.js"
 type: blog
 date: 2026-10-31
-description: "Send an SMS from TypeScript or Node.js: a working example, the raw API request for Twilio, Telnyx, Plivo, Vonage, Bandwidth, and Sinch, and what a production send needs."
+description: "Send SMS from TypeScript or Node.js with a Twilio example, API endpoints and request fields for six providers, and delivery webhooks."
 ---
 
 Every SMS API works the same way underneath. Your server sends one authenticated `POST` with a recipient, a sender, and the text. The provider answers with a message ID, and it can report later, through a webhook, whether the text reached the phone.
 
-This post starts with a working example, then shows that request for six providers, the same send with plain `fetch`, and the five things a production send needs on top of it. The example and the last part use SMS SDK, the open-source TypeScript library this site documents. It calls your own provider account; it isn't a carrier or an SMS provider, so you still need an account with one of them.
+This post starts with a working example, then shows the endpoint and request fields for six providers, the same send with plain `fetch`, and the five things a production send needs on top of it. The example and the last part use SMS SDK, the open-source TypeScript library this site documents. It calls your own provider account; it isn't a carrier or an SMS provider, so you still need an account with one of them.
 
 ## The short answer
 
 To send an SMS from TypeScript or Node.js, call your SMS provider's API from your server with the recipient's number in E.164 format (such as `+14155550123`), your sender, and the text. Save the message ID it returns. A success response means the provider **accepted** the message, not that it was delivered; the provider's status webhook tells you that later.
 
-With SMS SDK, the send is one call, and the same code works with Twilio, Telnyx, Plivo, Vonage, Bandwidth, or Sinch:
+With SMS SDK, the send is one call. This example uses Twilio; the `sms.send()` call stays the same when you switch to the Telnyx, Plivo, Vonage, Bandwidth, or Sinch adapter:
 
 ```package-install
 npm install @opencoredev/sms-sdk
 ```
 
-```ts send.ts
+```ts send.mts
 import { createSmsClient, isE164 } from "@opencoredev/sms-sdk";
 import { twilio } from "@opencoredev/sms-sdk/twilio";
 
@@ -36,7 +36,7 @@ const result = await sms.send({ to: "+14155550123", body: "Your order has shippe
 console.log(`Accepted by ${result.provider}: ${result.providerId} (${result.delivery})`);
 ```
 
-Run it on your server with `npx tsx --env-file=.env send.ts` (Node.js 20.6 or newer) or `bun send.ts`. To try it without a provider account, use `memory()` from `@opencoredev/sms-sdk/testing` in place of `twilio()`: it records the send and texts nobody. The [quick start](/getting-started/quick-start) has the full setup, and the [installation requirements](/getting-started/installation) list the supported runtimes and each adapter's import path.
+Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM` in `.env`, replace `to` with your own number, and run it on your server with `npx tsx --env-file=.env send.mts` (Node.js 20.6 or newer) or `bun send.mts`. To try the client without a provider account, use the [`memory()` script in the quick start](/getting-started/quick-start#try-it-without-a-provider-account): it records the send and texts nobody. The [quick start](/getting-started/quick-start) has the full setup, and the [installation requirements](/getting-started/installation) list the supported runtimes and each adapter's import path.
 
 Without a library, the steps are:
 
