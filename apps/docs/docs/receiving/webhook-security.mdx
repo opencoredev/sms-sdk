@@ -61,7 +61,7 @@ export async function POST(request: Request): Promise<Response> {
 
 | Provider | Credential | Scheme | Replay window |
 | --- | --- | --- | --- |
-| Twilio | `{ authToken }` | `X-Twilio-Signature`: Base64 HMAC-SHA1 of the URL plus sorted form parameters. For JSON bodies, the URL carries `bodySHA256` and only the URL is signed. | None |
+| Twilio | `{ authToken }` | `X-Twilio-Signature`: Base64 HMAC-SHA1 of the URL plus sorted form parameters. Body-free `GET` requests sign the full URL including its query string. Non-`GET` `application/json` requests sign only the URL and require a matching `bodySHA256` query parameter (missing or mismatched `bodySHA256` fails with `body_hash_mismatch`). | None |
 | Telnyx | `{ publicKey }` | `telnyx-signature-ed25519`: Ed25519 over `` `${telnyx-timestamp}|${rawBody}` ``. | `toleranceSec`, default 300 |
 | Plivo | `{ authToken }` | `X-Plivo-Signature-V2` (or `X-Plivo-Signature-Ma-V2`): Base64 HMAC-SHA256 of the URL without its query string plus `X-Plivo-Signature-V2-Nonce`. The form parameters are not signed. | None |
 | Vonage | `{ signatureSecret }` | `Authorization: Bearer <JWT>`, HS256 with the signature secret. `payload_hash`, when present, is the SHA-256 of the body. | `toleranceSec` on the JWT `iat`, default 300 |

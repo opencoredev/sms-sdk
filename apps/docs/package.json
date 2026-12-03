@@ -9,7 +9,7 @@
     "preview": "blume preview",
     "check": "blume check --strict",
     "validate": "blume validate --strict",
-    "audit": "blume audit",
+    "audit": "blume audit --strict --skip=title_length,description_length,orphan_page",
     "doctor": "blume doctor",
     "test": "bun test",
     "check:snippets": "bun scripts/check-snippets.ts"

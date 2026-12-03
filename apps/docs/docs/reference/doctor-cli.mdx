@@ -112,7 +112,7 @@ Never pass `--live` in CI.
 
 ### `sms-sdk providers [--json]`
 
-Lists all six built-in providers, their support status, capabilities (MMS, scheduling, validity period, webhook URL override, message lookup), required environment variables, and whether those variables are currently set. Makes no network calls.
+Lists all six built-in providers, their support status, capabilities (MMS, scheduling, validity period, webhook URL override, message lookup), required environment variables, and whether each provider has a complete credential set configured in env. Makes no network calls.
 
 ```bash
 npx @opencoredev/sms-sdk providers --json
@@ -150,4 +150,4 @@ cat webhook.json | npx @opencoredev/sms-sdk webhooks verify \
 
 ### `sms-sdk mcp`
 
-Starts the zero-dependency stdio MCP server over your configured environment adapters. Runs in dry-run preview mode by default unless `--allow-live-send` is explicitly passed. The default CLI client configures no persistent idempotency store (concurrent calls coalesce in-process; cross-call deduplication requires `createSmsMcpServer` with a store-backed `SmsClient`). See [MCP server](/reference/mcp) for tools and HTTP hosting.
+Starts the zero-dependency stdio MCP server over your configured environment adapters. Runs in dry-run preview mode by default unless `--allow-live-send` is explicitly passed. Supports repeatable `--adapter <name>`, `--vonage-auth <basic|jwt>`, and `--allow-live-send`. The default CLI client configures no persistent idempotency store (concurrent calls coalesce in-process; cross-call deduplication requires `createSmsMcpServer` with a store-backed `SmsClient`). See [MCP server](/reference/mcp) for tools and HTTP hosting.

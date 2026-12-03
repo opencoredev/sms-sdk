@@ -34,7 +34,7 @@ const result = await sms.send({
 console.log(result.providerId, result.handoff, result.delivery); // "SM...", "accepted", "queued"
 ```
 
-`send()` resolves only when the provider accepted the message. Acceptance means the provider queued it, not that a phone received it; delivery arrives later through a status webhook.
+`send()` resolves only when the provider accepted the message. Acceptance means the provider queued it, not that a phone received it; delivery arrives later through a status webhook. For batches, `sms.sendMany(inputs, { concurrency, signal })` sends with bounded concurrency (`1` to `100`, default `1`) and returns settled `{ ok, index, result | error }` entries in exact input order so partial failures never discard accepted sends.
 
 ## Switch providers
 

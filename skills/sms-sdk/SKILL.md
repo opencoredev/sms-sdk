@@ -54,7 +54,7 @@ Import each adapter from its own subpath: `/twilio`, `/telnyx`, `/plivo`, `/vona
 - Keep one suppression list across providers: `suppressionPolicy(list)` as `beforeSend`, and `applySuppressionEvent(list, event)` for each webhook event. Also add the number when a send is rejected with `category: "compliance"`.
 - In tests, use `memory()` and `mockFetch()` from `/testing`. Nothing there touches the network.
 - CLI commands: `sms-sdk doctor`, `sms-sdk providers`, `sms-sdk send` (dry-run by default; `--live` requires `--confirm-to` and `--confirm-from`), `sms-sdk lookup`, `sms-sdk webhooks verify`, and `sms-sdk mcp` (dry-run by default unless `--allow-live-send` is set).
-- Programmatic MCP: `@opencoredev/sms-sdk/mcp` exports `createSmsMcpServer`, `serveSmsMcpStdio`, and `createSmsMcpHttpHandler` with zero runtime dependencies.
+- Programmatic MCP: `@opencoredev/sms-sdk/mcp` exports `createSmsMcpServer`, `createStdioLineWriter` (use it with `process.stdout` and call `dispose()` in `finally` for backpressure and EPIPE handling), `serveSmsMcpStdio`, and `createSmsMcpHttpHandler` (with `maxBatchConcurrency`) with zero runtime dependencies.
 - MMS (`mediaUrls`) works with Twilio, Telnyx, Plivo, and Bandwidth (not Vonage or Sinch). Bandwidth, Sinch, Plivo, and Vonage are `partial`; read `sms.capabilities()` or the provider page for what is not confirmed.
 
 ## Focused Markdown
