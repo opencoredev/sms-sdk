@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const PACKAGE_DIR = resolve(import.meta.dir, "../..");
-const SUBPATHS = ["", "/twilio", "/telnyx", "/plivo", "/vonage", "/bandwidth", "/sinch", "/webhooks", "/testing", "/encoding"];
+const SUBPATHS = ["", "/twilio", "/telnyx", "/plivo", "/vonage", "/bandwidth", "/sinch", "/webhooks", "/testing", "/encoding", "/mcp"];
 const ADAPTERS = ["twilio", "telnyx", "plivo", "vonage", "bandwidth", "sinch"];
 
 type PackFile = { path: string };
@@ -276,11 +276,16 @@ describe("module isolation", () => {
     const files = [...reachable(join(dist, "providers", `${adapter}.js`))].map((file) => file.slice(dist.length + 1));
     const others = ADAPTERS.filter((other) => other !== adapter).map((other) => `providers/${other}.js`);
     expect(files.filter((file) => others.includes(file))).toEqual([]);
-    expect(files.some((file) => file.startsWith("webhooks/") || file.startsWith("testing/") || file.startsWith("cli/"))).toBe(false);
+    expect(files.some((file) => file.startsWith("webhooks/") || file.startsWith("testing/") || file.startsWith("cli/") || file.startsWith("mcp/"))).toBe(false);
   });
 
-  test("the root entry loads no adapter, webhook, or CLI code", () => {
+  test("the root entry loads no adapter, webhook, CLI, or MCP code", () => {
     const files = [...reachable(join(dist, "index.js"))].map((file) => file.slice(dist.length + 1));
+    expect(files.filter((file) => /^(providers|webhooks|testing|cli|mcp)\//.test(file))).toEqual([]);
+  });
+
+  test("the MCP entry loads no adapter, webhook, testing, or CLI code", () => {
+    const files = [...reachable(join(dist, "mcp/index.js"))].map((file) => file.slice(dist.length + 1));
     expect(files.filter((file) => /^(providers|webhooks|testing|cli)\//.test(file))).toEqual([]);
   });
 

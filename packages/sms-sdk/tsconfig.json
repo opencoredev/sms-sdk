@@ -45,6 +45,9 @@
       ],
       "@opencoredev/sms-sdk/encoding": [
         "./src/core/encoding.ts"
+      ],
+      "@opencoredev/sms-sdk/mcp": [
+        "./src/mcp/index.ts"
       ]
     }
   },

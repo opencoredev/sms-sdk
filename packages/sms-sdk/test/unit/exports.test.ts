@@ -9,6 +9,7 @@ import * as bandwidth from "../../src/providers/bandwidth.js";
 import * as sinch from "../../src/providers/sinch.js";
 import * as webhooks from "../../src/webhooks/index.js";
 import * as testing from "../../src/testing/index.js";
+import * as mcp from "../../src/mcp/index.js";
 
 describe("public exports", () => {
   test("root exports the client, errors, and helpers", () => {
@@ -31,5 +32,8 @@ describe("public exports", () => {
     expect(typeof webhooks.parseSmsWebhooks).toBe("function");
     expect(typeof testing.memory).toBe("function");
     expect(typeof testing.runSmsAdapterContract).toBe("function");
+    expect(typeof mcp.createSmsMcpServer).toBe("function");
+    expect(typeof mcp.serveSmsMcpStdio).toBe("function");
+    expect(typeof mcp.createSmsMcpHttpHandler).toBe("function");
   });
 });

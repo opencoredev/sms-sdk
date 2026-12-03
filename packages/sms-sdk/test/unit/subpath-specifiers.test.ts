@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { createSmsClient } from "@opencoredev/sms-sdk";
 import { bandwidth } from "@opencoredev/sms-sdk/bandwidth";
 import { estimateSegments } from "@opencoredev/sms-sdk/encoding";
+import { createSmsMcpServer } from "@opencoredev/sms-sdk/mcp";
 import { plivo } from "@opencoredev/sms-sdk/plivo";
 import { sinch } from "@opencoredev/sms-sdk/sinch";
 import { telnyx } from "@opencoredev/sms-sdk/telnyx";
@@ -16,7 +17,19 @@ import { resolve } from "node:path";
 
 describe("package specifiers", () => {
   test("every exported subpath resolves through tsconfig paths", () => {
-    for (const value of [createSmsClient, bandwidth, estimateSegments, plivo, sinch, telnyx, memory, twilio, vonage, parseSmsWebhooks]) {
+    for (const value of [
+      createSmsClient,
+      bandwidth,
+      estimateSegments,
+      createSmsMcpServer,
+      plivo,
+      sinch,
+      telnyx,
+      memory,
+      twilio,
+      vonage,
+      parseSmsWebhooks,
+    ]) {
       expect(typeof value).toBe("function");
     }
   });

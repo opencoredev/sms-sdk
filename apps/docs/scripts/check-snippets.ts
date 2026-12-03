@@ -33,6 +33,7 @@ const SUBPATHS: Record<string, string> = {
   "@opencoredev/sms-sdk/webhooks": "webhooks/index.ts",
   "@opencoredev/sms-sdk/testing": "testing/index.ts",
   "@opencoredev/sms-sdk/encoding": "core/encoding.ts",
+  "@opencoredev/sms-sdk/mcp": "mcp/index.ts",
 };
 
 type Snippet = { readonly file: string; readonly line: number; readonly code: string; readonly title: string | undefined };
