@@ -117,13 +117,13 @@ export const POST = createSmsMcpHttpHandler(server, {
 
 ## Exposed tools
 
-| Tool | Read-only | What it does |
+| Tool | Mode | Purpose |
 | --- | --- | --- |
-| `sms_capabilities` | Yes | Lists configured adapters, support status, capabilities, and `messageLookup`. |
-| `sms_estimate_segments` | Yes | Runs `estimateSegments(body)` locally for GSM-7 vs UCS-2 and segment count. |
-| `sms_validate` | Yes | Runs `client.validate(input)` locally without contacting a provider. |
-| `sms_get_message` | Yes | Calls `client.getMessage(providerId, { adapter })` to check delivery status. |
-| `sms_send` | No | Validates locally first. Returns a dry-run preview unless both `allowLiveSend: true` (server) and `confirmSend: true` (call) are set. |
+| `sms_capabilities` | Read-only | List adapters, support status, and limits. |
+| `sms_estimate_segments` | Read-only | Estimate GSM-7/UCS-2 segments locally. |
+| `sms_validate` | Read-only | Run `client.validate(input)` offline. |
+| `sms_get_message` | Read-only | Query delivery status via `getMessage()`. |
+| `sms_send` | Dry-run default | Validate locally; live send requires `allowLiveSend` and `confirmSend: true`. |
 
 Errors from `SmsError` subclasses serialize through `error.toJSON()`, preserving `code`, `retrySafe`, and redacted `attempts` without exposing credentials or message bodies.
 
