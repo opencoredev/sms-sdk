@@ -616,4 +616,38 @@ describe("sms-sdk CLI hardening", () => {
     ]);
     expect(getWithInlineBody.code).toBe(2);
   });
+
+  test("sms-sdk mcp honors --vonage-auth jwt in dual-credential env and rejects invalid values", async () => {
+    const bad = await cli(["mcp", "--adapter", "vonage", "--vonage-auth", "oauth"]);
+    expect(bad.code).toBe(2);
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const dualEnv = {
+      VONAGE_API_KEY: "key",
+      VONAGE_API_SECRET: "secret",
+      VONAGE_APPLICATION_ID: "app-1",
+      VONAGE_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----",
+      VONAGE_FROM: "+15005550006",
+    };
+    const code = await runCli({
+      argv: ["mcp", "--adapter", "vonage", "--vonage-auth", "jwt"],
+      env: dualEnv,
+      stdin: (async function* () {
+        yield `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "sms_capabilities", arguments: {} } })}\n`;
+      })(),
+      io: {
+        stdout: (line) => out.push(line),
+        stderr: (line) => err.push(line),
+      },
+    });
+    expect(code).toBe(0);
+    expect(err).toEqual([]);
+    const frame = JSON.parse(out[0] ?? "{}") as {
+      result?: { structuredContent?: { adapters?: Array<{ name: string; capabilities: { webhookUrlOverride: boolean } }> } };
+    };
+    const vonageEntry = frame.result?.structuredContent?.adapters?.[0];
+    expect(vonageEntry?.name).toBe("vonage");
+    expect(vonageEntry?.capabilities.webhookUrlOverride).toBe(true);
+  });
 });

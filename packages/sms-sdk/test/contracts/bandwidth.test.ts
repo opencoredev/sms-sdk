@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { createSmsClient } from "../../src/index.js";
 import { buildBandwidthRequest, bandwidth, bandwidthRejectionCategory, interpretBandwidthResponse } from "../../src/providers/bandwidth.js";
 import { smsAdapterContractCases, type AdapterContractFixtures } from "../../src/testing/contracts.js";
+import { mockFetch } from "../../src/testing/fetch.js";
 import { parseSmsWebhook } from "../../src/webhooks/index.js";
 
 const options = { userId: "u1", apiToken: "token", apiSecret: "secret", applicationId: "app-1", from: "+15005550006" as const };
@@ -102,6 +104,28 @@ describe("bandwidth specifics", () => {
       applicationId: "app-1",
     });
     expect(bandwidth(options).capabilities.mms).toBe(true);
+  });
+
+  test("sms.send() delivers media-only MMS through bandwidth() without text", async () => {
+    const fake = mockFetch({ status: 202, body: { id: "bw-mms-1" } });
+    const sms = createSmsClient({ adapters: [bandwidth({ ...options, fetch: fake.fetch })] });
+    const result = await sms.send({
+      to: "+14155550123",
+      body: "",
+      mediaUrls: ["https://cdn.example.com/photo.jpg"],
+    });
+    expect(result.provider).toBe("bandwidth");
+    expect(result.providerId).toBe("bw-mms-1");
+    expect(result.handoff).toBe("accepted");
+    expect(fake.calls).toHaveLength(1);
+    const sentBody = JSON.parse(fake.calls[0]?.body ?? "{}") as Record<string, unknown>;
+    expect(sentBody).toEqual({
+      from: "+15005550006",
+      to: ["+14155550123"],
+      media: ["https://cdn.example.com/photo.jpg"],
+      applicationId: "app-1",
+    });
+    expect("text" in sentBody).toBe(false);
   });
 
   test.each([[401, "auth"], [403, "auth"], [404, "account"], [429, "rate_limited"], [400, "request"]] as const)("HTTP %i is %s", (status, category) => expect(bandwidthRejectionCategory(status)).toBe(category));

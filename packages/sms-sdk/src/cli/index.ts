@@ -112,10 +112,11 @@ calls coalesce in-process; cross-call deduplication requires createSmsMcpServer
 with a store-backed SmsClient).
 
 Options:
-  --adapter <name>     Adapter to enable (repeatable; default: all configured in env)
-  --allow-live-send    Allow sms_send to send billable messages when confirmSend: true
-                       (default: dry-run preview only)
-  --help               Show this help`;
+  --adapter <name>         Adapter to enable (repeatable; default: all configured in env)
+  --vonage-auth <basic|jwt> Auth mode when using the vonage adapter
+  --allow-live-send        Allow sms_send to send billable messages when confirmSend: true
+                           (default: dry-run preview only)
+  --help                   Show this help`;
 
 const HTTP_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 // RFC 9110 §5.5 field-value: reject C0 controls except interior HTAB (0x09), DEL (0x7F), and >0xFF.
@@ -941,6 +942,7 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
 async function runMcp(argv: readonly string[], options: CliOptions): Promise<DoctorExitCode> {
   const requested: DoctorProvider[] = [];
   let allowLiveSend = false;
+  let vonageAuth: "basic" | "jwt" | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -971,6 +973,19 @@ async function runMcp(argv: readonly string[], options: CliOptions): Promise<Doc
       }
       continue;
     }
+    if (flag === "--vonage-auth") {
+      const next = inlineValue ?? argv[i + 1];
+      if (next !== "basic" && next !== "jwt") {
+        options.io.stderr("error: --vonage-auth must be basic or jwt");
+        options.io.stderr(MCP_USAGE);
+        return 2;
+      }
+      vonageAuth = next;
+      if (inlineValue === undefined) {
+        i += 1;
+      }
+      continue;
+    }
     options.io.stderr(`error: unknown option "${flag}"`);
     options.io.stderr(MCP_USAGE);
     return 2;
@@ -991,7 +1006,14 @@ async function runMcp(argv: readonly string[], options: CliOptions): Promise<Doc
   const adapters: SmsAdapter[] = [];
   try {
     for (const name of names) {
-      adapters.push(adapterFromEnv(name, options.env, options.fetch));
+      adapters.push(
+        adapterFromEnv(
+          name,
+          options.env,
+          options.fetch,
+          name === "vonage" && vonageAuth !== undefined ? { vonageAuth } : undefined,
+        ),
+      );
     }
   } catch (error) {
     options.io.stderr(`error: ${error instanceof Error ? error.message : String(error)}`);
