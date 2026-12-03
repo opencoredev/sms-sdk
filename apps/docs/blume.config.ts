@@ -78,11 +78,11 @@ export default defineConfig({
         // unreleased: remove when sms-sdk#6 ships, and restore this line's wording from before the commit that added this marker
         "- `parseSmsWebhook()` from `@opencoredev/sms-sdk/webhooks` verifies the request before parsing it and returns one event shape for every provider. Version 0.2.0 adds a 1 MiB body limit and `parseSmsWebhooks()` for Bandwidth and Sinch, which can send several events per request. npm has 0.1.1 until 0.2.0 is published; the release PR is https://github.com/opencoredev/sms-sdk/pull/6.",
         // unreleased: remove when sms-sdk#6 ships, and restore this line's wording from before the commit that added this marker
-        "- `sms.getMessage(providerId, { adapter })` looks up a sent message's delivery status with the provider. It ships in 0.2.0 and is not in npm's 0.1.1 yet.",
+        "- `sms.getMessage(providerId, { adapter })` looks up a sent message's delivery status with the provider, `sms.sendMany(inputs, { concurrency, signal })` sends bounded-concurrency batches with settled per-item results, and `@opencoredev/sms-sdk/mcp` exposes a zero-dependency MCP server over stdio or Streamable HTTP. These ship in 0.2.0 and are not in npm's 0.1.1 yet.",
         "- `memory()` from `@opencoredev/sms-sdk/testing` sends nothing, for tests.",
         "- SMS SDK is an MIT-licensed library, not an SMS provider, and charges nothing per message. Live sends go through your own provider account, which bills your usage and authorizes your sender.",
         "- For live sends through a provider adapter, use a sender that the provider account is authorized to use: a number, a short code, an alphanumeric sender ID where the country allows it, or a number pool such as a Twilio Messaging Service (`{ messagingService }`). It is not always a phone number. An alphanumeric sender ID can be a brand name you choose, where the provider and country allow it.",
-        "- MMS (`mediaUrls`) works with the Twilio, Telnyx, and Plivo adapters. The Vonage adapter uses only the Messages API's `sms` channel and cannot send MMS.",
+        "- MMS (`mediaUrls`) works with the Twilio, Telnyx, Plivo, and (from 0.2.0) Bandwidth adapters. The Vonage adapter uses only the Messages API's `sms` channel and cannot send MMS.",
         "",
         "- The blog at https://www.sms-sdk.com/blog has longer guides, such as choosing a Twilio alternative, switching providers, and SMS fallback without double-texting. RSS: https://www.sms-sdk.com/blog/rss.xml",
         "- The SMS segment calculator at https://www.sms-sdk.com/tools/sms-segment-calculator counts a message's characters, GSM-7 or UCS-2 encoding, and segments with `estimateSegments()`.",

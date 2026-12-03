@@ -96,9 +96,12 @@ Two parts of this section ship in 0.2.0: `onFailure` firing when `beforeSend` th
 | Method | Returns | Reference |
 | --- | --- | --- |
 | `send(input, options?)` | `Promise<SmsSendResult>` | [send()](/reference/send) |
+| `sendMany(inputs, options?)` | `Promise<readonly SmsSendManyItemResult[]>` | [send()](/reference/send#smssendmanyinputs-options) |
 | `validate(input)` | `SmsValidationResult` | [validate()](/reference/validate) |
 | `getMessage(providerId, options?)` | `Promise<SmsMessageStatus \| undefined>` | below |
 | `capabilities()` | `readonly SmsAdapterInfo[]` | below |
+
+To expose an `SmsClient` to coding agents over stdio or Streamable HTTP with zero extra dependencies, see [MCP server](/reference/mcp).
 
 ### `sms.getMessage(providerId, options?)`
 

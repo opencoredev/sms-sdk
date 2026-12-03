@@ -87,7 +87,7 @@ Sending:
 
 - Endpoint: `POST https://api.telnyx.com/v2/messages`, JSON, `Authorization: Bearer <API key>`.
 - Fields used: `to`, `from` (number, short code, or alphanumeric ID), `messaging_profile_id` (required for number pools and alphanumeric senders), `text`, `media_urls` with `type: "MMS"`, `webhook_url`, `send_at` (ISO 8601).
-- No validity-period field exists in the request schema, so `validityPeriodSec` is unsupported.
+- No validity-period field exists in the request schema (re-checked 2026-12-03 against Telnyx Messaging API v2 `POST /v2/messages`), so `validityPeriodSec` is unsupported.
 - Response ID: `data.id`. Recipient status `data.to[0].status`: `queued`, `sending`, `sent`, `expired`, `sending_failed`, `delivery_unconfirmed`, `delivered`, `delivery_failed`, `read`.
 - Error body: `{ errors: [{ code, title, detail, source, meta }] }`.
 
@@ -217,9 +217,9 @@ Webhooks:
 
 ## Bandwidth: partial
 
-Sources: [Messaging API](https://dev.bandwidth.com/docs/messaging) and [callbacks](https://dev.bandwidth.com/docs/messaging/callbacks).
+Sources: [Messaging API](https://dev.bandwidth.com/docs/messaging) and [callbacks](https://dev.bandwidth.com/docs/messaging/callbacks) (MMS `media` array re-checked 2026-12-03).
 
-Sending uses `POST https://messaging.bandwidth.com/api/v2/users/{userId}/messages` with Basic auth, `from`, one-item `to`, `text`, and `applicationId`. The adapter is SMS-only and returns the documented message ID; malformed successes remain unknown. Rejections are classified by status: 401/403 `auth`, 404 `account`, other 4xx `request`. A 429 is `rate_limited` only when the body is a Bandwidth error (JSON with `type` or `description`); any other 429 is unknown. Bandwidth does not sign callbacks. The webhook parser requires the Basic credentials configured on the Bandwidth application and rejects a request whose `Authorization` header does not match them (compared in constant time). Events must still be deduplicated with `dedupeKey`.
+Sending uses `POST https://messaging.bandwidth.com/api/v2/users/{userId}/messages` with Basic auth, `from`, one-item `to`, `applicationId`, optional `text` (up to 2,048 characters), and optional `media` (array of publicly accessible or Bandwidth Media API URLs for MMS; `text` is omitted when empty on a media-only MMS). The adapter returns the documented message ID; malformed successes remain unknown. Rejections are classified by status: 401/403 `auth`, 404 `account`, other 4xx `request`. A 429 is `rate_limited` only when the body is a Bandwidth error (JSON with `type` or `description`); any other 429 is unknown. Bandwidth does not sign callbacks. The webhook parser requires the Basic credentials configured on the Bandwidth application and rejects a request whose `Authorization` header does not match them (compared in constant time). Events must still be deduplicated with `dedupeKey`.
 
 ## Sinch: partial
 

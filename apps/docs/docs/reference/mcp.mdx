@@ -1,0 +1,81 @@
+---
+title: "MCP server"
+description: "Expose an SmsClient over stdio or Streamable HTTP with @opencoredev/sms-sdk/mcp: zero dependencies, dry-run send previews by default."
+---
+
+{/* unreleased: remove when sms-sdk#6 ships */}
+:::note[Coming in the next release, 0.2.0]
+`@opencoredev/sms-sdk/mcp` and `sms-sdk mcp` ship in 0.2.0. The current npm version, 0.1.1, does not include them yet. Track it in [the release PR](https://github.com/opencoredev/sms-sdk/pull/6).
+:::
+
+`@opencoredev/sms-sdk/mcp` wraps an `SmsClient` in a zero-dependency Model Context Protocol (MCP) server over JSON-RPC 2.0 (`2025-06-18`, `2025-03-26`, and `2024-11-05`). Use it to give coding agents or internal tools structured SMS validation, segment estimation, message lookup, and guarded sending.
+
+## Quick start (CLI stdio)
+
+Start the stdio MCP server over whichever providers are configured in your environment:
+
+```bash
+npx @opencoredev/sms-sdk mcp
+```
+
+Live sending is disabled by default: `sms_send` returns a dry-run validation preview even if the caller passes `confirmSend: true`. Opt into live sending explicitly with `--allow-live-send`. See [Doctor CLI](/reference/doctor-cli#sms-sdk-mcp) for flags.
+
+## Programmatic stdio server
+
+```ts
+import { createSmsMcpServer, serveSmsMcpStdio } from "@opencoredev/sms-sdk/mcp";
+import { sms } from "./sms";
+
+const server = createSmsMcpServer(sms, {
+  name: "acme-sms",
+  version: "1.0.0",
+  allowLiveSend: false, // default; set true only when confirmed live sends are desired
+});
+
+await serveSmsMcpStdio(server, {
+  input: process.stdin,
+  write: (line) => {
+    process.stdout.write(line);
+  },
+});
+```
+
+`serveSmsMcpStdio` frames newline-delimited JSON-RPC messages, bounds message size (`maxMessageBytes`, default 1 MiB) and concurrency (`maxInFlight`, default 16; `maxQueued`, default 256), and honors `notifications/cancelled`.
+
+## Streamable HTTP handler
+
+Mount the stateless Web `Request -> Response` handler in Next.js, Hono, Bun, Deno, or Cloudflare Workers:
+
+```ts
+import { createSmsMcpHttpHandler, createSmsMcpServer } from "@opencoredev/sms-sdk/mcp";
+import { sms } from "./sms";
+
+const server = createSmsMcpServer(sms, { allowLiveSend: false });
+
+export const POST = createSmsMcpHttpHandler(server, {
+  authorize: (request) => request.headers.get("authorization") === `Bearer ${process.env.MCP_TOKEN ?? ""}`,
+  allowedOrigins: ["https://app.example.com"],
+});
+```
+
+`createSmsMcpHttpHandler` requires an `authorize` callback that runs before reading the request body, rejects unlisted `Origin` headers with `403` to block DNS rebinding, enforces `POST` (`405`), `application/json` (`415`), and a 1 MiB body limit (`413`), and answers JSON or `text/event-stream` according to `Accept`.
+
+## Exposed tools
+
+| Tool | Read-only | What it does |
+| --- | --- | --- |
+| `sms_capabilities` | Yes | Lists configured adapters, support status, capabilities, and `messageLookup`. |
+| `sms_estimate_segments` | Yes | Runs `estimateSegments(body)` locally for GSM-7 vs UCS-2 and segment count. |
+| `sms_validate` | Yes | Runs `client.validate(input)` locally without contacting a provider. |
+| `sms_get_message` | Yes | Calls `client.getMessage(providerId, { adapter })` to check delivery status. |
+| `sms_send` | No | Validates locally first. Returns a dry-run preview unless both `allowLiveSend: true` (server) and `confirmSend: true` (call) are set. |
+
+Errors from `SmsError` subclasses serialize through `error.toJSON()`, preserving `code`, `retrySafe`, and redacted `attempts` without exposing credentials or message bodies.
+
+## Exports
+
+- `createSmsMcpServer(client, options?)`
+- `serveSmsMcpStdio(server, options)`
+- `createSmsMcpHttpHandler(server, options)`
+- `SUPPORTED_MCP_PROTOCOL_VERSIONS`, `isSupportedMcpProtocolVersion`, `JSON_RPC_ERROR_CODES`
+- Types: `SmsMcpServer`, `SmsMcpServerOptions`, `SmsMcpRequestContext`, `SmsMcpResponse`, `SmsMcpStdioOptions`, `SmsMcpHttpOptions`, `McpProtocolVersion`, `JsonRpcId`

@@ -11,7 +11,7 @@ The `bandwidth()` adapter sends SMS through the Bandwidth SMS API, the Messaging
 
 **Partial.** The adapter passes the shared contract tests, with these limits:
 
-- SMS only. `mediaUrls`, `sendAt`, `validityPeriodSec`, and a per-message `webhookUrl` throw `UnsupportedFieldError` before any request.
+- No scheduling, validity period, or per-message `webhookUrl`. Those fields throw `UnsupportedFieldError` before any request.
 - Bandwidth does not sign callbacks. The webhook parser requires the Basic credentials you set on your Bandwidth application instead.
 - Rejections are classified by HTTP status, and a 429 counts as a rate limit only when Bandwidth wrote the body; any other 429 is an unknown outcome. Bandwidth's full error code list is not mapped, so most rejections are `request` and do not fall back. See [Error codes](#error-codes).
 
@@ -62,7 +62,7 @@ Bandwidth sends from a long code, a toll-free number, or a short code. Alphanume
 
 | Feature | Support |
 | --- | --- |
-| MMS (`mediaUrls`) | No |
+| MMS (`mediaUrls`) | Yes (from 0.2.0). Sent as Bandwidth's `media` array; `body` may be empty for media-only MMS. |
 | Scheduling (`sendAt`) | No |
 | Validity period (`validityPeriodSec`) | No |
 | Per-message `webhookUrl` | No. Callbacks go to the URL on your Bandwidth application. |
@@ -156,7 +156,6 @@ The current npm version, 0.1.1, doesn't have `sms.getMessage()` yet. It ships in
 
 ## Limitations
 
-- No MMS. Use Twilio, Telnyx, or Plivo.
 - No scheduling or validity period. Use Telnyx or Sinch for scheduling, and Twilio, Plivo, Vonage, or Sinch for a validity period.
 - No alphanumeric sender IDs.
 - Callbacks carry no signature, so the Basic credentials and HTTPS are the only proof a request came from Bandwidth.

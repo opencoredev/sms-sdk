@@ -102,3 +102,52 @@ npx @opencoredev/sms-sdk doctor --adapter telnyx --body "Your order has shipped.
 ```
 
 Never pass `--live` in CI.
+
+## Other CLI commands
+
+{/* unreleased: remove when sms-sdk#6 ships */}
+:::note[Coming in the next release, 0.2.0]
+`providers`, `send`, `lookup`, `webhooks verify`, and `mcp` ship in 0.2.0. The current npm version, 0.1.1, provides `sms-sdk doctor` only. Track it in [the release PR](https://github.com/opencoredev/sms-sdk/pull/6).
+:::
+
+### `sms-sdk providers [--json]`
+
+Lists all six built-in providers, their support status, capabilities (MMS, scheduling, validity period, webhook URL override, message lookup), required environment variables, and whether those variables are currently set. Makes no network calls.
+
+```bash
+npx @opencoredev/sms-sdk providers --json
+```
+
+### `sms-sdk send`
+
+Validates a message locally by default (dry run, no network calls). Pass `--live` with `--confirm-to` and `--confirm-from` matching the recipient and sender to send one billable message.
+
+```bash
+npx @opencoredev/sms-sdk send --adapter twilio --to +14155550123 --body "Your code is 123456."
+```
+
+Supports `--from`, repeatable `--media <url>`, `--idempotency-key`, `--webhook-url`, `--validity-period <sec>`, `--live`, `--confirm-to`, `--confirm-from`, and `--json`.
+
+### `sms-sdk lookup`
+
+Looks up a sent message's delivery status with the provider by `providerId`. Read-only; never sends.
+
+```bash
+npx @opencoredev/sms-sdk lookup --adapter twilio --id SM0123456789abcdef0123456789abcdef --json
+```
+
+### `sms-sdk webhooks verify`
+
+Verifies a webhook request locally with `parseSmsWebhooks()` and prints the normalized events or the exact signature/payload failure reason. Pass `--body -` to read the raw request body from stdin.
+
+```bash
+cat webhook.json | npx @opencoredev/sms-sdk webhooks verify \
+  --provider telnyx \
+  --header "telnyx-signature-ed25519:..." \
+  --header "telnyx-timestamp:..." \
+  --body - --json
+```
+
+### `sms-sdk mcp`
+
+Starts the zero-dependency stdio MCP server over your configured environment adapters. Runs in dry-run preview mode by default unless `--allow-live-send` is explicitly passed. See [MCP server](/reference/mcp) for tools and HTTP hosting.
