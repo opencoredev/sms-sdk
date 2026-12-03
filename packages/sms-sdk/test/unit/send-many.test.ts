@@ -1,0 +1,260 @@
+import { describe, expect, test } from "bun:test";
+import {
+  ConfigurationError,
+  createSmsClient,
+  HandoffUnknownError,
+  InvalidRecipientError,
+  memoryIdempotencyStore,
+  PolicyRejectedError,
+  ProviderRejectedError,
+  SendAbortedError,
+  type SmsAdapter,
+  type SmsSendInput,
+} from "../../src/index.js";
+import { acceptedOutcome, memory, rejectedOutcome, unknownOutcome } from "../../src/testing/index.js";
+
+function makeTimedAdapter(delaysByTo: Record<string, number>, onActive?: (active: number) => void): SmsAdapter {
+  let active = 0;
+  let seq = 0;
+  return {
+    name: "timed",
+    capabilities: {
+      sendText: true,
+      mms: false,
+      scheduling: false,
+      validityPeriod: null,
+      webhookUrlOverride: false,
+      inbound: false,
+      deliveryReceipts: false,
+      senderTypes: ["long_code", "toll_free"],
+      nativeIdempotency: false,
+    },
+    support: { status: "supported", notes: [] },
+    defaultFrom: "+15005550006",
+    async send(message, context) {
+      active += 1;
+      onActive?.(active);
+      const delay = delaysByTo[message.to] ?? 5;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, delay);
+          const onAbort = (): void => {
+            clearTimeout(timer);
+            reject(context.signal.reason ?? new Error("aborted"));
+          };
+          if (context.signal.aborted) {
+            onAbort();
+            return;
+          }
+          context.signal.addEventListener("abort", onAbort, { once: true });
+        });
+        seq += 1;
+        return { kind: "accepted", providerId: `timed-${seq}-${message.to}`, delivery: "queued" };
+      } catch (cause) {
+        return { kind: "unknown", reason: "network", cause };
+      } finally {
+        active -= 1;
+        onActive?.(active);
+      }
+    },
+  };
+}
+
+describe("sms.sendMany", () => {
+  test("returns an empty array for empty inputs", async () => {
+    const adapter = memory();
+    const sms = createSmsClient({ adapters: [adapter] });
+    expect(await sms.sendMany([])).toEqual([]);
+    expect(adapter.sent).toHaveLength(0);
+  });
+
+  test("defaults to sequential concurrency of 1 and preserves input order", async () => {
+    let peak = 0;
+    const adapter = makeTimedAdapter(
+      { "+14155550101": 20, "+14155550102": 5, "+14155550103": 10 },
+      (active) => {
+        if (active > peak) peak = active;
+      },
+    );
+    const sms = createSmsClient({ adapters: [adapter] });
+    const results = await sms.sendMany([
+      { to: "+14155550101", body: "first" },
+      { to: "+14155550102", body: "second" },
+      { to: "+14155550103", body: "third" },
+    ]);
+
+    expect(peak).toBe(1);
+    expect(results.map((r) => r.index)).toEqual([0, 1, 2]);
+    expect(results.every((r) => r.ok)).toBe(true);
+    if (results[0]?.ok && results[1]?.ok && results[2]?.ok) {
+      expect(results[0].result.providerId).toContain("+14155550101");
+      expect(results[1].result.providerId).toContain("+14155550102");
+      expect(results[2].result.providerId).toContain("+14155550103");
+    }
+  });
+
+  test("enforces bounded concurrency and preserves exact input order on out-of-order completion", async () => {
+    let peak = 0;
+    const delays: Record<string, number> = {};
+    const inputs: SmsSendInput[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      const to = `+141555501${String(i).padStart(2, "0")}` as const;
+      // Earlier items finish later so we prove output order matches input order, not completion order.
+      delays[to] = (8 - i) * 6;
+      inputs.push({ to, body: `msg-${i}` });
+    }
+    const adapter = makeTimedAdapter(delays, (active) => {
+      if (active > peak) peak = active;
+    });
+    const sms = createSmsClient({ adapters: [adapter] });
+    const results = await sms.sendMany(inputs, { concurrency: 3 });
+
+    expect(peak).toBe(3);
+    expect(results).toHaveLength(8);
+    for (let i = 0; i < 8; i += 1) {
+      const item = results[i];
+      expect(item?.index).toBe(i);
+      expect(item?.ok).toBe(true);
+      if (item?.ok) {
+        expect(item.result.providerId).toContain(`+141555501${String(i).padStart(2, "0")}`);
+      }
+    }
+  });
+
+  test("isolates per-item failures without discarding accepted results", async () => {
+    const adapter = memory();
+    adapter.enqueue(
+      acceptedOutcome("msg-0"),
+      rejectedOutcome("recipient"),
+      unknownOutcome("timeout"),
+      acceptedOutcome("msg-3"),
+    );
+    const sms = createSmsClient({
+      adapters: [adapter],
+      beforeSend: ({ message }) => {
+        if (message.body === "block-me") {
+          return { kind: "reject", reason: "suppressed" };
+        }
+        if (message.body === "throw-me") {
+          throw new Error("custom policy boom");
+        }
+        return { kind: "allow" };
+      },
+    });
+
+    const results = await sms.sendMany([
+      { to: "+14155550100", body: "ok 0" },
+      { to: "not-e164" as `+${string}`, body: "bad to" },
+      { to: "+14155550101", body: "block-me" },
+      { to: "+14155550102", body: "throw-me" },
+      { to: "+14155550103", body: "rejected" },
+      { to: "+14155550104", body: "unknown" },
+      { to: "+14155550105", body: "ok 3" },
+    ]);
+
+    expect(results).toHaveLength(7);
+    expect(results[0]?.ok).toBe(true);
+    if (results[0]?.ok) expect(results[0].result.providerId).toBe("msg-0");
+
+    expect(results[1]?.ok).toBe(false);
+    if (results[1] && !results[1].ok) expect(results[1].error).toBeInstanceOf(InvalidRecipientError);
+
+    expect(results[2]?.ok).toBe(false);
+    if (results[2] && !results[2].ok) expect(results[2].error).toBeInstanceOf(PolicyRejectedError);
+
+    expect(results[3]?.ok).toBe(false);
+    if (results[3] && !results[3].ok) {
+      expect(results[3].error).toBeInstanceOf(Error);
+      expect((results[3].error as Error).message).toBe("custom policy boom");
+    }
+
+    expect(results[4]?.ok).toBe(false);
+    if (results[4] && !results[4].ok) expect(results[4].error).toBeInstanceOf(ProviderRejectedError);
+
+    expect(results[5]?.ok).toBe(false);
+    if (results[5] && !results[5].ok) {
+      expect(results[5].error).toBeInstanceOf(HandoffUnknownError);
+      expect((results[5].error as HandoffUnknownError).retrySafe).toBe(false);
+    }
+
+    expect(results[6]?.ok).toBe(true);
+    if (results[6]?.ok) expect(results[6].result.providerId).toBe("msg-3");
+  });
+
+  test("deduplicates repeated idempotency keys across items in the same batch", async () => {
+    const adapter = memory();
+    const sms = createSmsClient({
+      adapters: [adapter],
+      idempotency: { store: memoryIdempotencyStore() },
+    });
+
+    const results = await sms.sendMany(
+      [
+        { to: "+14155550123", body: "Hello", idempotencyKey: "batch-dup-1" },
+        { to: "+14155550123", body: "Hello", idempotencyKey: "batch-dup-1" },
+        { to: "+14155550124", body: "World", idempotencyKey: "batch-dup-2" },
+      ],
+      { concurrency: 2 },
+    );
+
+    expect(adapter.sent).toHaveLength(2);
+    expect(results.every((r) => r.ok)).toBe(true);
+    if (results[0]?.ok && results[1]?.ok) {
+      expect(results[0].result.providerId).toBe(results[1].result.providerId);
+      expect(results[0].result.replayed || results[1].result.replayed).toBe(true);
+    }
+  });
+
+  test("aborts queued items with SendAbortedError and cancels in-flight items", async () => {
+    const controller = new AbortController();
+    const adapter = makeTimedAdapter({ "+14155550101": 60, "+14155550102": 60, "+14155550103": 60 });
+    const sms = createSmsClient({ adapters: [adapter] });
+
+    const pending = sms.sendMany(
+      [
+        { to: "+14155550101", body: "one" },
+        { to: "+14155550102", body: "two" },
+        { to: "+14155550103", body: "three" },
+      ],
+      { concurrency: 1, signal: controller.signal },
+    );
+
+    setTimeout(() => controller.abort("stop-batch"), 15);
+    const results = await pending;
+
+    expect(results).toHaveLength(3);
+    // Item 0 was in-flight when aborted -> HandoffUnknownError (not retrySafe).
+    expect(results[0]?.ok).toBe(false);
+    if (results[0] && !results[0].ok) {
+      expect(results[0].error).toBeInstanceOf(HandoffUnknownError);
+    }
+    // Items 1 and 2 never started -> SendAbortedError (retrySafe: true) with caller reason.
+    for (const i of [1, 2]) {
+      const item = results[i];
+      expect(item?.ok).toBe(false);
+      if (item && !item.ok) {
+        expect(item.error).toBeInstanceOf(SendAbortedError);
+        expect((item.error as SendAbortedError).cause).toBe("stop-batch");
+      }
+    }
+  });
+
+  test("rejects invalid inputs, options, concurrency, and signal with ConfigurationError", async () => {
+    const adapter = memory();
+    const sms = createSmsClient({ adapters: [adapter] });
+    const valid: SmsSendInput[] = [{ to: "+14155550123", body: "hi" }];
+
+    await expect(sms.sendMany(null as unknown as SmsSendInput[])).rejects.toThrow(ConfigurationError);
+    await expect(sms.sendMany("bad" as unknown as SmsSendInput[])).rejects.toThrow(ConfigurationError);
+    await expect(sms.sendMany(valid, null as unknown as object)).rejects.toThrow(ConfigurationError);
+
+    for (const badConcurrency of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 101, "2" as unknown as number]) {
+      await expect(sms.sendMany(valid, { concurrency: badConcurrency })).rejects.toThrow(ConfigurationError);
+    }
+
+    await expect(
+      sms.sendMany(valid, { signal: { aborted: false } as unknown as AbortSignal }),
+    ).rejects.toThrow(ConfigurationError);
+    expect(adapter.sent).toHaveLength(0);
+  });
+});

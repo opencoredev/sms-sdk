@@ -107,6 +107,8 @@ export type {
   SmsClientOptions,
   SmsGetMessageOptions,
   SmsSendInput,
+  SmsSendManyItemResult,
+  SmsSendManyOptions,
   SmsSendOptions,
   SmsSendResult,
   SmsValidationResult,

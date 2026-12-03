@@ -38,6 +38,8 @@ import type {
   SmsClientOptions,
   SmsGetMessageOptions,
   SmsSendInput,
+  SmsSendManyItemResult,
+  SmsSendManyOptions,
   SmsSendOptions,
   SmsSendResult,
   SmsValidationResult,
@@ -46,6 +48,8 @@ import type {
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_TTL_SEC = 86_400;
 const DEFAULT_STALE_RESERVATION_SEC = 300;
+const DEFAULT_SEND_MANY_CONCURRENCY = 1;
+const MAX_SEND_MANY_CONCURRENCY = 100;
 
 type InFlightState = {
   readonly attempts: SendAttempt[];
@@ -1118,8 +1122,95 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     }
   };
 
+  const sendMany = async (
+    rawInputs: readonly SmsSendInput[],
+    rawOptions: SmsSendManyOptions = {},
+  ): Promise<readonly SmsSendManyItemResult[]> => {
+    let inputs: SmsSendInput[];
+    try {
+      if (!Array.isArray(rawInputs)) {
+        throw new ConfigurationError("sendMany inputs must be an array.");
+      }
+      inputs = [...rawInputs];
+    } catch (error) {
+      if (error instanceof ConfigurationError) {
+        throw error;
+      }
+      throw new ConfigurationError("sendMany inputs must be an array.");
+    }
+
+    let rawConcurrency: unknown;
+    let rawSignal: AbortSignal | undefined;
+    try {
+      if (!isRecord(rawOptions)) {
+        throw new ConfigurationError("sendMany options must be an object.");
+      }
+      rawConcurrency = rawOptions.concurrency;
+      rawSignal = rawOptions.signal;
+    } catch (error) {
+      if (error instanceof ConfigurationError) {
+        throw error;
+      }
+      throw new ConfigurationError("sendMany options must be an object.");
+    }
+
+    const concurrency =
+      rawConcurrency === undefined ? DEFAULT_SEND_MANY_CONCURRENCY : rawConcurrency;
+    if (
+      typeof concurrency !== "number" ||
+      !Number.isInteger(concurrency) ||
+      concurrency < 1 ||
+      concurrency > MAX_SEND_MANY_CONCURRENCY
+    ) {
+      throw new ConfigurationError(
+        `sendMany concurrency must be an integer from 1 to ${MAX_SEND_MANY_CONCURRENCY}.`,
+      );
+    }
+    const signal = requireOptionalSignal(rawSignal, "sendMany");
+
+    if (inputs.length === 0) {
+      return [];
+    }
+
+    const results = new Array<SmsSendManyItemResult>(inputs.length);
+    const sendOptions: SmsSendOptions | undefined = signal === undefined ? undefined : { signal };
+    const entries = inputs.map((item, index) => ({ index, item }));
+    let nextIndex = 0;
+
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const entry = entries[nextIndex];
+        if (entry === undefined) {
+          return;
+        }
+        nextIndex += 1;
+
+        if (signal?.aborted) {
+          results[entry.index] = {
+            ok: false,
+            index: entry.index,
+            error: new SendAbortedError([], signal.reason),
+          };
+          continue;
+        }
+
+        try {
+          const result = await send(entry.item, sendOptions);
+          results[entry.index] = { ok: true, index: entry.index, result };
+        } catch (error) {
+          results[entry.index] = { ok: false, index: entry.index, error };
+        }
+      }
+    };
+
+    const workerCount = Math.min(concurrency, inputs.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    return results;
+  };
+
   return {
     send,
+    sendMany,
     validate,
     getMessage,
     capabilities(): readonly SmsAdapterInfo[] {
@@ -1382,7 +1473,10 @@ function requirePositiveSeconds(value: number, name: "ttlSec" | "staleReservatio
 
 const abortSignalAbortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")?.get;
 
-function requireOptionalSignal(value: AbortSignal | undefined, method: "send" | "getMessage"): AbortSignal | undefined {
+function requireOptionalSignal(
+  value: AbortSignal | undefined,
+  method: "send" | "sendMany" | "getMessage",
+): AbortSignal | undefined {
   if (value === undefined) {
     return undefined;
   }
