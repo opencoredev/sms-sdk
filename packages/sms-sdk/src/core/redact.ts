@@ -9,6 +9,7 @@ const MAX_MESSAGE_LENGTH = 200;
  */
 export function redactText(text: string): string {
   const masked = text.replace(PHONE_LIKE, (match) => maskPhoneNumber(match.replace(/[^\d+]/g, "")));
+  // oxlint-disable-next-line no-control-regex -- intentionally strip ASCII control characters from logs
   const clean = masked.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
   return clean.length > MAX_MESSAGE_LENGTH ? `${clean.slice(0, MAX_MESSAGE_LENGTH - 1)}…` : clean;
 }
