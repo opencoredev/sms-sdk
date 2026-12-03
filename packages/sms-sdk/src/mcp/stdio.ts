@@ -105,6 +105,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
   let lineChunks: Uint8Array[] = [];
   let lineBytes = 0;
   let lineInvalidUtf8 = false;
+  let pendingHighSurrogate = "";
   let discarding = false;
   let writeChain: Promise<void> = Promise.resolve();
   let pendingWrites = 0;
@@ -585,10 +586,11 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
   const flushLine = async (): Promise<void> => {
     const chunks = lineChunks;
     const total = lineBytes;
-    const invalidUtf8 = lineInvalidUtf8;
+    const invalidUtf8 = lineInvalidUtf8 || pendingHighSurrogate.length > 0;
     lineChunks = [];
     lineBytes = 0;
     lineInvalidUtf8 = false;
+    pendingHighSurrogate = "";
 
     if (total === 0 && !invalidUtf8) {
       return;
@@ -661,7 +663,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
               if (segmentInvalid) {
                 lineInvalidUtf8 = true;
               }
-              lineChunks.push(tail);
+              lineChunks.push(new Uint8Array(tail));
               lineBytes += tail.byteLength;
             }
           }
@@ -694,7 +696,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
           lineInvalidUtf8 = true;
         }
         if (segment.byteLength > 0) {
-          lineChunks.push(segment);
+          lineChunks.push(new Uint8Array(segment));
           lineBytes += segment.byteLength;
         }
         await flushLine();
@@ -702,18 +704,38 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     };
 
     if (typeof rawChunk === "string") {
-      if (hasLoneSurrogate(rawChunk)) {
-        const parts = rawChunk.split("\n");
-        for (let i = 0; i < parts.length && transportState.writeError === undefined; i += 1) {
-          const part = parts[i] ?? "";
-          const partInvalid = hasLoneSurrogate(part);
-          const encoded = encoder.encode(i < parts.length - 1 ? `${part}\n` : part);
-          await processBytes(encoded, partInvalid);
+      let text = pendingHighSurrogate + rawChunk;
+      pendingHighSurrogate = "";
+      if (text.length > 0) {
+        const lastCode = text.charCodeAt(text.length - 1);
+        if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+          pendingHighSurrogate = text.slice(-1);
+          text = text.slice(0, -1);
         }
-      } else {
-        await processBytes(encoder.encode(rawChunk), false);
+      }
+      if (text.length > 0) {
+        if (hasLoneSurrogate(text)) {
+          const parts = text.split("\n");
+          for (let i = 0; i < parts.length && transportState.writeError === undefined; i += 1) {
+            const part = parts[i] ?? "";
+            const partInvalid = hasLoneSurrogate(part);
+            const encoded = encoder.encode(i < parts.length - 1 ? `${part}\n` : part);
+            await processBytes(encoded, partInvalid);
+          }
+        } else {
+          await processBytes(encoder.encode(text), false);
+        }
+      }
+      if (discarding) {
+        pendingHighSurrogate = "";
       }
     } else {
+      if (pendingHighSurrogate.length > 0) {
+        pendingHighSurrogate = "";
+        if (!discarding) {
+          lineInvalidUtf8 = true;
+        }
+      }
       await processBytes(rawChunk, false);
     }
 

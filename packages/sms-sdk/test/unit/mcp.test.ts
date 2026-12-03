@@ -1417,4 +1417,49 @@ describe("MCP round-2 hardening regressions", () => {
       expect(parsed).toEqual(expected);
     }
   });
+
+  test("preserves astral surrogate pairs split across string chunks and copied tails from reused byte buffers", async () => {
+    const server = createSmsMcpServer(createSmsClient({ adapters: [memory()] }));
+
+    // 1. Astral emoji split across two string chunks.
+    const first = `${JSON.stringify({ jsonrpc: "2.0", id: "sample-🙂", method: "ping" })}\n`;
+    const cut = first.indexOf("🙂") + 1;
+    const splitFrames: unknown[] = [];
+    await serveSmsMcpStdio(server, {
+      input: (async function* () {
+        yield first.slice(0, cut);
+        yield `${first.slice(cut)}${JSON.stringify({ jsonrpc: "2.0", id: "next", method: "ping" })}\n`;
+      })(),
+      write: (line) => {
+        splitFrames.push(JSON.parse(line));
+      },
+    });
+    expect(splitFrames).toEqual([
+      { jsonrpc: "2.0", id: "sample-🙂", result: {} },
+      { jsonrpc: "2.0", id: "next", result: {} },
+    ]);
+
+    // 2. Reused mutable Uint8Array read buffer across chunks.
+    const payload = new TextEncoder().encode(
+      `${JSON.stringify({ jsonrpc: "2.0", id: "first", method: "ping" })}\n${JSON.stringify({ jsonrpc: "2.0", id: "second", method: "ping" })}\n`,
+    );
+    const reusedFrames: unknown[] = [];
+    await serveSmsMcpStdio(server, {
+      input: (async function* () {
+        const scratch = new Uint8Array(24);
+        for (let offset = 0; offset < payload.byteLength; offset += scratch.byteLength) {
+          const slice = payload.subarray(offset, offset + scratch.byteLength);
+          scratch.set(slice, 0);
+          yield scratch.subarray(0, slice.byteLength);
+        }
+      })(),
+      write: (line) => {
+        reusedFrames.push(JSON.parse(line));
+      },
+    });
+    expect(reusedFrames).toEqual([
+      { jsonrpc: "2.0", id: "first", result: {} },
+      { jsonrpc: "2.0", id: "second", result: {} },
+    ]);
+  });
 });

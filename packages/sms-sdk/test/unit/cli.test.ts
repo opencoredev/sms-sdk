@@ -560,5 +560,32 @@ describe("sms-sdk CLI hardening", () => {
       body,
     ]);
     expect(conflict.code).toBe(2);
+
+    // Conflicting Sinch auth flags fail immediately with exit 2 without reading stdin.
+    let stdinTouched = false;
+    const conflictStdinCode = await runCli({
+      argv: [
+        "webhooks",
+        "verify",
+        "--provider",
+        "sinch",
+        "--username",
+        "u1",
+        "--webhook-secret",
+        "sec",
+        "--body",
+        "-",
+      ],
+      env: {},
+      stdin: {
+        [Symbol.asyncIterator]() {
+          stdinTouched = true;
+          return { next: () => new Promise<IteratorResult<string>>(() => {}) };
+        },
+      },
+      io: { stdout() {}, stderr() {} },
+    });
+    expect(conflictStdinCode).toBe(2);
+    expect(stdinTouched).toBe(false);
   });
 });

@@ -746,6 +746,15 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
     return 2;
   }
 
+  if (
+    provider === "sinch" &&
+    values.get("--webhook-secret") !== undefined &&
+    (values.get("--username") !== undefined || values.get("--password") !== undefined)
+  ) {
+    options.io.stderr("error: pass either --webhook-secret or --username/--password for sinch, not both");
+    return 2;
+  }
+
   let body = values.get("--body");
   if (body === "-") {
     if (options.stdin === undefined) {
