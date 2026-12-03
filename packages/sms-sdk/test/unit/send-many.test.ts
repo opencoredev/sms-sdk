@@ -408,6 +408,22 @@ describe("sms.sendMany", () => {
     });
     await expect(sms.sendMany([first], { signal: delayedSignal })).rejects.toBeInstanceOf(ConfigurationError);
 
+    // Fallback path when AbortSignal.any is absent (Node 20.0–20.2) still propagates abort reason cleanly.
+    const originalAny = AbortSignal.any;
+    try {
+      Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true, writable: true });
+      const ac = new AbortController();
+      const customReason = new Error("fallback-reason");
+      ac.abort(customReason);
+      const [abortedItem] = await sms.sendMany([first], { signal: ac.signal });
+      expect(abortedItem?.ok).toBe(false);
+      expect(abortedItem?.ok === false && abortedItem.error instanceof SendAbortedError && abortedItem.error.cause === customReason).toBe(
+        true,
+      );
+    } finally {
+      Object.defineProperty(AbortSignal, "any", { value: originalAny, configurable: true, writable: true });
+    }
+
     // Pre-aborted batch returns one SendAbortedError per item without invoking any input getters.
     const preAborted = new AbortController();
     preAborted.abort(new Error("already cancelled"));

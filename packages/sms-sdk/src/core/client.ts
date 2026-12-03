@@ -1575,8 +1575,28 @@ function requireOptionalSignal(
     } else if (!(value instanceof AbortSignal)) {
       throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
     }
-    // Detach from any caller Proxy by deriving a native AbortSignal when available.
-    return typeof AbortSignal.any === "function" ? AbortSignal.any([value]) : value;
+    // Detach from any caller Proxy by deriving a native AbortSignal.
+    if (typeof AbortSignal.any === "function") {
+      return AbortSignal.any([value]);
+    }
+    const bridge = new AbortController();
+    if (isSignalAborted(value)) {
+      bridge.abort(readSignalReason(value));
+    } else {
+      EventTarget.prototype.addEventListener.call(
+        value,
+        "abort",
+        () => {
+          try {
+            bridge.abort(readSignalReason(value));
+          } catch {
+            bridge.abort();
+          }
+        },
+        { once: true },
+      );
+    }
+    return bridge.signal;
   } catch {
     throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
   }
