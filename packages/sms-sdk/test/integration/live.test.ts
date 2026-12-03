@@ -9,7 +9,7 @@
  * without credentials is skipped. Expected cost: one SMS segment per provider.
  */
 import { describe, expect, test } from "bun:test";
-import { adapterFromEnv, configuredSender, DOCTOR_PROVIDERS, PROVIDER_ENV } from "../../src/cli/config.js";
+import { adapterFromEnv, configuredSender, DOCTOR_PROVIDERS, isProviderEnvConfigured } from "../../src/cli/config.js";
 import { createSmsClient } from "../../src/core/client.js";
 import { isE164 } from "../../src/core/e164.js";
 
@@ -21,7 +21,7 @@ const enabled = env["LIVE_SMS_TESTS"] === "true" && isE164(to) && allowlist.incl
 describe.skipIf(!enabled)("live sends (LIVE_SMS_TESTS=true)", () => {
   for (const provider of DOCTOR_PROVIDERS) {
     const configured =
-      PROVIDER_ENV[provider].required.every((alternatives) => alternatives.some((name) => (env[name] ?? "").length > 0)) &&
+      isProviderEnvConfigured(provider, env) &&
       configuredSender(provider, env) !== undefined;
 
     test.skipIf(!configured)(`${provider} accepts one message`, async () => {

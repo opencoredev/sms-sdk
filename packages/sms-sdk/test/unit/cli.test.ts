@@ -398,4 +398,90 @@ describe("sms-sdk CLI hardening", () => {
       error: { code: "webhook_payload", reason: "body_too_large" },
     });
   });
+
+  test("rejects -h as a separate flag value, fails explicit --vonage-auth without fallback, rejects header control chars, and exposes complete requiredEnvSets", async () => {
+    const shortHelpAsBody = await cli(
+      [
+        "send",
+        "--adapter",
+        "twilio",
+        "--to",
+        "+14155550123",
+        "--live",
+        "--confirm-to",
+        "+14155550123",
+        "--confirm-from",
+        "+15005550006",
+        "--body",
+        "-h",
+      ],
+      { env: twilioEnv },
+    );
+    expect(shortHelpAsBody.code).toBe(2);
+    expect(shortHelpAsBody.calls).toBe(0);
+
+    const inlineShortHelp = await cli(
+      ["send", "--adapter", "twilio", "--to", "+14155550123", "--body=-h", "--json"],
+      { env: twilioEnv },
+    );
+    expect(inlineShortHelp.code).toBe(0);
+
+    const explicitJwtMissing = await cli(
+      [
+        "send",
+        "--adapter",
+        "vonage",
+        "--to",
+        "+14155550123",
+        "--body",
+        "hi",
+        "--vonage-auth=jwt",
+        "--live",
+        "--confirm-to",
+        "+14155550123",
+        "--confirm-from",
+        "+15005550006",
+      ],
+      { env: { VONAGE_API_KEY: "k", VONAGE_API_SECRET: "s", VONAGE_FROM: "+15005550006" } },
+    );
+    expect(explicitJwtMissing.code).toBe(1);
+    expect(explicitJwtMissing.calls).toBe(0);
+    expect(explicitJwtMissing.err).toContain("VONAGE_APPLICATION_ID");
+
+    const removedIdempotencyFlag = await cli(
+      ["send", "--adapter", "twilio", "--to", "+14155550123", "--body", "hi", "--idempotency-key", "k1"],
+      { env: twilioEnv },
+    );
+    expect(removedIdempotencyFlag.code).toBe(2);
+
+    const badCtrlHeader = await cli([
+      "webhooks",
+      "verify",
+      "--provider",
+      "twilio",
+      "--header",
+      "X-Test: a\u0001b",
+      "--json",
+    ]);
+    expect(badCtrlHeader.code).toBe(2);
+
+    const catalogJson = await cli(["providers", "--json"]);
+    const rows = JSON.parse(catalogJson.out) as Array<{
+      name: string;
+      requiredEnvSets: string[][];
+      optionalEnv: string[];
+    }>;
+    for (const row of rows) {
+      for (const tuple of row.requiredEnvSets) {
+        const candidate = Object.fromEntries(tuple.map((name) => [name, "fixture"]));
+        const check = JSON.parse((await cli(["providers", "--json"], { env: candidate })).out) as Array<{
+          name: string;
+          configured: boolean;
+        }>;
+        expect(check.find((entry) => entry.name === row.name)?.configured).toBe(true);
+      }
+      const authVars = new Set(row.requiredEnvSets.flat());
+      expect(row.optionalEnv.filter((name) => authVars.has(name))).toEqual([]);
+    }
+  });
 });

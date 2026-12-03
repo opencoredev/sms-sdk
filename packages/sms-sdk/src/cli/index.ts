@@ -58,10 +58,9 @@ Validates configuration and message locally by default (dry run, no network call
 Options:
   --adapter <name>           Provider to use (required)
   --to <+E164>               Recipient phone number in E.164 (required)
-  --body <text>              Message text (required unless --media is given; use --body=... for text starting with --)
+  --body <text>              Message text (required unless --media is given; use --body=... for text starting with -- or -h)
   --from <sender>            Sender override (default: configured sender from env)
   --media <url>              MMS media URL (repeatable)
-  --idempotency-key <key>    Logical idempotency key (1-255 characters)
   --webhook-url <url>        Per-message status webhook URL
   --validity-period <sec>    Delivery validity period in seconds
   --vonage-auth <basic|jwt>  Override Vonage auth mode when both Basic and JWT env vars are set
@@ -91,7 +90,7 @@ Options:
   --provider <name>          Provider parser to run (required)
   --url <url>                Request URL (default: https://example.com/webhooks/sms)
   --method <POST|GET>        HTTP method (default: POST)
-  --body <text|->            Raw request body (use --body=... for text starting with --), or "-" for stdin
+  --body <text|->            Raw request body (use --body=... for text starting with -- or -h), or "-" for stdin
   --header <name:value>      HTTP header (repeatable)
   --public-url <url>         Public webhook URL for Twilio/Plivo behind a proxy
   --trust-proxy              Honor X-Forwarded-Proto/Host when resolving signed URL
@@ -108,6 +107,9 @@ Options:
 const MCP_USAGE = `Usage: sms-sdk mcp [options]
 
 Starts the zero-dependency MCP server over stdio (newline-delimited JSON-RPC).
+The default CLI MCP client configures no persistent idempotency store (concurrent
+calls coalesce in-process; cross-call deduplication requires createSmsMcpServer
+with a store-backed SmsClient).
 
 Options:
   --adapter <name>     Adapter to enable (repeatable; default: all configured in env)
@@ -116,6 +118,16 @@ Options:
   --help               Show this help`;
 
 const HTTP_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+// RFC 9110 §5.5 field-value: reject C0 controls except interior HTAB (0x09), DEL (0x7F), and >0xFF.
+const INVALID_HTTP_HEADER_VALUE = /[\u0000-\u0008\u000a-\u001f\u007f]|[^\u0000-\u00ff]/;
+
+function trimHttpOws(value: string): string {
+  return value.replace(/^[ \t]+|[ \t]+$/g, "");
+}
+
+function isMissingFlagValue(next: string | undefined): next is undefined {
+  return next === undefined || next === "-h" || next.startsWith("--");
+}
 
 function splitFlagToken(token: string): { readonly flag: string; readonly inlineValue: string | undefined } {
   const eq = token.indexOf("=");
@@ -190,7 +202,7 @@ function runProviders(argv: readonly string[], options: CliOptions): DoctorExitC
       capabilities: entry.capabilities,
       messageLookup: entry.messageLookup,
       webhookAuth: entry.webhookAuth,
-      requiredEnv: entry.requiredEnv,
+      requiredEnvSets: entry.requiredEnvSets,
       optionalEnv: entry.optionalEnv,
     };
   });
@@ -211,7 +223,9 @@ function runProviders(argv: readonly string[], options: CliOptions): DoctorExitC
     ]
       .filter((item): item is string => item !== undefined)
       .join(", ");
-    const envSummary = row.requiredEnv.map((group) => group.join("|")).join(", ");
+    const envSummary = row.requiredEnvSets
+      .map((tuple) => (row.requiredEnvSets.length > 1 && tuple.length > 1 ? `(${tuple.join(" + ")})` : tuple.join(" + ")))
+      .join(" | ");
     const configured = row.configured ? "configured" : "not configured";
     options.io.stdout(
       `  ${row.name.padEnd(10)} ${row.support.padEnd(10)} [${configured}]  features: ${features}  env: ${envSummary}`,
@@ -232,7 +246,6 @@ async function runSend(argv: readonly string[], options: CliOptions): Promise<Do
     "--body",
     "--from",
     "--media",
-    "--idempotency-key",
     "--webhook-url",
     "--validity-period",
     "--vonage-auth",
@@ -268,8 +281,8 @@ async function runSend(argv: readonly string[], options: CliOptions): Promise<Do
       value = inlineValue;
     } else {
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith("--")) {
-        const hint = flag === "--body" ? " (use --body=... for text starting with --)" : "";
+      if (isMissingFlagValue(next)) {
+        const hint = flag === "--body" ? " (use --body=... for text starting with -- or -h)" : "";
         options.io.stderr(`error: ${flag} needs a value${hint}`);
         options.io.stderr(SEND_USAGE);
         return 2;
@@ -348,7 +361,6 @@ async function runSend(argv: readonly string[], options: CliOptions): Promise<Do
   const senderText = rawFrom ?? configured?.display;
   const from: SmsFrom | undefined = rawFrom === undefined ? configured?.from : parseSenderValue(rawFrom);
 
-  const idempotencyKey = values.get("--idempotency-key");
   const webhookUrl = values.get("--webhook-url");
   const sms = createSmsClient({ adapters: [adapter] });
   const input: SmsSendInput = {
@@ -356,7 +368,6 @@ async function runSend(argv: readonly string[], options: CliOptions): Promise<Do
     body,
     ...(from === undefined ? {} : { from }),
     ...(mediaUrls.length === 0 ? {} : { mediaUrls }),
-    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     ...(webhookUrl === undefined ? {} : { webhookUrl }),
     ...(validityPeriodSec === undefined ? {} : { validityPeriodSec }),
   };
@@ -485,7 +496,7 @@ async function runLookup(argv: readonly string[], options: CliOptions): Promise<
       values.set(flag, inlineValue);
     } else {
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith("--")) {
+      if (isMissingFlagValue(next)) {
         options.io.stderr(`error: ${flag} needs a value`);
         options.io.stderr(LOOKUP_USAGE);
         return 2;
@@ -656,8 +667,8 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
       value = inlineValue;
     } else {
       const next = rest[i + 1];
-      if (next === undefined || next.startsWith("--")) {
-        const hint = flag === "--body" ? " (use --body=... for text starting with --)" : "";
+      if (isMissingFlagValue(next)) {
+        const hint = flag === "--body" ? " (use --body=... for text starting with -- or -h)" : "";
         options.io.stderr(`error: ${flag} needs a value${hint}`);
         options.io.stderr(WEBHOOKS_USAGE);
         return 2;
@@ -671,9 +682,9 @@ async function runWebhooks(argv: readonly string[], options: CliOptions): Promis
         options.io.stderr('error: --header must be in "Name: value" format');
         return 2;
       }
-      const headerName = value.slice(0, colon).trim();
-      const headerValue = value.slice(colon + 1).trim();
-      if (!HTTP_HEADER_NAME.test(headerName) || /[\r\n\0]/.test(headerValue)) {
+      const headerName = trimHttpOws(value.slice(0, colon));
+      const headerValue = trimHttpOws(value.slice(colon + 1));
+      if (!HTTP_HEADER_NAME.test(headerName) || INVALID_HTTP_HEADER_VALUE.test(headerValue)) {
         options.io.stderr("error: --header contains an invalid HTTP header name or value");
         return 2;
       }

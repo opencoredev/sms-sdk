@@ -228,7 +228,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       return { kind: "error", message: `unknown option "${String(flag)}"` };
     }
     const value = rest[index + 1];
-    if (value === undefined || value.startsWith("--")) {
+    if (value === undefined || value === "-h" || value.startsWith("--")) {
       return { kind: "error", message: `${flag} needs a value` };
     }
     values.set(flag, value);

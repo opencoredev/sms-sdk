@@ -1,4 +1,5 @@
 import type { AdapterSupport, SmsAdapter, SmsCapabilities, SmsFrom } from "../core/adapters.js";
+import { ConfigurationError } from "../core/errors.js";
 import type { FetchLike } from "../core/http.js";
 import { PLIVO_CAPABILITIES, PLIVO_SUPPORT_NOTES, plivo } from "../providers/plivo.js";
 import { TELNYX_CAPABILITIES, telnyx } from "../providers/telnyx.js";
@@ -51,75 +52,6 @@ export const PROVIDER_ENV: Readonly<
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** Static catalog metadata for a built-in provider, usable offline without credentials. */
-export type ProviderCatalogEntry = {
-  readonly name: DoctorProvider;
-  readonly support: AdapterSupport;
-  readonly capabilities: SmsCapabilities;
-  readonly messageLookup: boolean;
-  readonly webhookAuth: string;
-  readonly requiredEnv: readonly (readonly string[])[];
-  readonly optionalEnv: readonly string[];
-};
-
-/** Offline metadata for all six built-in providers. */
-export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze([
-  {
-    name: "twilio",
-    support: { status: "supported", notes: [] },
-    capabilities: TWILIO_CAPABILITIES,
-    messageLookup: true,
-    webhookAuth: "HMAC-SHA1 (X-Twilio-Signature)",
-    requiredEnv: PROVIDER_ENV.twilio.required,
-    optionalEnv: PROVIDER_ENV.twilio.optional,
-  },
-  {
-    name: "telnyx",
-    support: { status: "supported", notes: [] },
-    capabilities: TELNYX_CAPABILITIES,
-    messageLookup: true,
-    webhookAuth: "Ed25519 + 300s timestamp window",
-    requiredEnv: PROVIDER_ENV.telnyx.required,
-    optionalEnv: PROVIDER_ENV.telnyx.optional,
-  },
-  {
-    name: "plivo",
-    support: { status: "partial", notes: PLIVO_SUPPORT_NOTES },
-    capabilities: PLIVO_CAPABILITIES,
-    messageLookup: true,
-    webhookAuth: "HMAC-SHA256 V2 (URL + nonce)",
-    requiredEnv: PROVIDER_ENV.plivo.required,
-    optionalEnv: PROVIDER_ENV.plivo.optional,
-  },
-  {
-    name: "vonage",
-    support: { status: "partial", notes: VONAGE_SUPPORT_NOTES },
-    capabilities: VONAGE_JWT_CAPABILITIES,
-    messageLookup: true,
-    webhookAuth: "HS256 JWT + payload_hash (JWT mode)",
-    requiredEnv: PROVIDER_ENV.vonage.required,
-    optionalEnv: PROVIDER_ENV.vonage.optional,
-  },
-  {
-    name: "bandwidth",
-    support: { status: "partial", notes: BANDWIDTH_SUPPORT_NOTES },
-    capabilities: BANDWIDTH_CAPABILITIES,
-    messageLookup: true,
-    webhookAuth: "HTTP Basic credentials",
-    requiredEnv: PROVIDER_ENV.bandwidth.required,
-    optionalEnv: PROVIDER_ENV.bandwidth.optional,
-  },
-  {
-    name: "sinch",
-    support: { status: "partial", notes: SINCH_SUPPORT_NOTES },
-    capabilities: SINCH_CAPABILITIES,
-    messageLookup: true,
-    webhookAuth: "HTTP Basic or HMAC-SHA256",
-    requiredEnv: PROVIDER_ENV.sinch.required,
-    optionalEnv: PROVIDER_ENV.sinch.optional,
-  },
-]);
-
 /** Complete credential tuples that can construct each provider adapter. */
 export const PROVIDER_AUTH_MODES: Readonly<Record<DoctorProvider, readonly (readonly string[])[]>> = {
   twilio: [
@@ -136,6 +68,82 @@ export const PROVIDER_AUTH_MODES: Readonly<Record<DoctorProvider, readonly (read
   sinch: [["SINCH_SERVICE_PLAN_ID", "SINCH_API_TOKEN"]],
 };
 
+function optionalNonAuthEnv(provider: DoctorProvider): readonly string[] {
+  const authVars = new Set(PROVIDER_AUTH_MODES[provider].flat());
+  return Object.freeze(PROVIDER_ENV[provider].optional.filter((name) => !authVars.has(name)));
+}
+
+/** Static catalog metadata for a built-in provider, usable offline without credentials. */
+export type ProviderCatalogEntry = {
+  readonly name: DoctorProvider;
+  readonly support: AdapterSupport;
+  readonly capabilities: SmsCapabilities;
+  readonly messageLookup: boolean;
+  readonly webhookAuth: string;
+  /** Alternative complete credential tuples; satisfying any one tuple configures the provider. */
+  readonly requiredEnvSets: readonly (readonly string[])[];
+  /** Non-credential optional environment variables (default sender, messaging service, profile). */
+  readonly optionalEnv: readonly string[];
+};
+
+/** Offline metadata for all six built-in providers. */
+export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze([
+  {
+    name: "twilio",
+    support: { status: "supported", notes: [] },
+    capabilities: TWILIO_CAPABILITIES,
+    messageLookup: true,
+    webhookAuth: "HMAC-SHA1 (X-Twilio-Signature)",
+    requiredEnvSets: PROVIDER_AUTH_MODES.twilio,
+    optionalEnv: optionalNonAuthEnv("twilio"),
+  },
+  {
+    name: "telnyx",
+    support: { status: "supported", notes: [] },
+    capabilities: TELNYX_CAPABILITIES,
+    messageLookup: true,
+    webhookAuth: "Ed25519 + 300s timestamp window",
+    requiredEnvSets: PROVIDER_AUTH_MODES.telnyx,
+    optionalEnv: optionalNonAuthEnv("telnyx"),
+  },
+  {
+    name: "plivo",
+    support: { status: "partial", notes: PLIVO_SUPPORT_NOTES },
+    capabilities: PLIVO_CAPABILITIES,
+    messageLookup: true,
+    webhookAuth: "HMAC-SHA256 V2 (URL + nonce)",
+    requiredEnvSets: PROVIDER_AUTH_MODES.plivo,
+    optionalEnv: optionalNonAuthEnv("plivo"),
+  },
+  {
+    name: "vonage",
+    support: { status: "partial", notes: VONAGE_SUPPORT_NOTES },
+    capabilities: VONAGE_JWT_CAPABILITIES,
+    messageLookup: true,
+    webhookAuth: "HS256 JWT + payload_hash (JWT mode)",
+    requiredEnvSets: PROVIDER_AUTH_MODES.vonage,
+    optionalEnv: optionalNonAuthEnv("vonage"),
+  },
+  {
+    name: "bandwidth",
+    support: { status: "partial", notes: BANDWIDTH_SUPPORT_NOTES },
+    capabilities: BANDWIDTH_CAPABILITIES,
+    messageLookup: true,
+    webhookAuth: "HTTP Basic credentials",
+    requiredEnvSets: PROVIDER_AUTH_MODES.bandwidth,
+    optionalEnv: optionalNonAuthEnv("bandwidth"),
+  },
+  {
+    name: "sinch",
+    support: { status: "partial", notes: SINCH_SUPPORT_NOTES },
+    capabilities: SINCH_CAPABILITIES,
+    messageLookup: true,
+    webhookAuth: "HTTP Basic or HMAC-SHA256",
+    requiredEnvSets: PROVIDER_AUTH_MODES.sinch,
+    optionalEnv: optionalNonAuthEnv("sinch"),
+  },
+]);
+
 /** True when at least one complete credential combination for a provider is non-empty. */
 export function isProviderEnvConfigured(provider: DoctorProvider, env: Env): boolean {
   return PROVIDER_AUTH_MODES[provider].some((tuple) =>
@@ -150,11 +158,11 @@ export function resolveVonageEnvMode(
 ): { readonly mode: "basic" | "jwt" | "unconfigured"; readonly hasBasic: boolean; readonly hasJwt: boolean } {
   const hasBasic = (env["VONAGE_API_KEY"] ?? "").length > 0 && (env["VONAGE_API_SECRET"] ?? "").length > 0;
   const hasJwt = (env["VONAGE_APPLICATION_ID"] ?? "").length > 0 && (env["VONAGE_PRIVATE_KEY"] ?? "").length > 0;
-  if (preferred === "jwt" && hasJwt) {
-    return { mode: "jwt", hasBasic, hasJwt };
+  if (preferred === "jwt") {
+    return { mode: hasJwt ? "jwt" : "unconfigured", hasBasic, hasJwt };
   }
-  if (preferred === "basic" && hasBasic) {
-    return { mode: "basic", hasBasic, hasJwt };
+  if (preferred === "basic") {
+    return { mode: hasBasic ? "basic" : "unconfigured", hasBasic, hasJwt };
   }
   // Basic-first matches `sms-sdk doctor` precedence on dual-credential environments.
   if (hasBasic) {
@@ -268,7 +276,24 @@ export function adapterFromEnv(
     case "plivo":
       return plivo({ authId: get("PLIVO_AUTH_ID"), authToken: get("PLIVO_AUTH_TOKEN"), ...common });
     case "vonage": {
-      const resolved = resolveVonageEnvMode(env, options?.vonageAuth);
+      const preferred = options?.vonageAuth;
+      const resolved = resolveVonageEnvMode(env, preferred);
+      if (preferred === "jwt" && resolved.mode !== "jwt") {
+        const missing = (["VONAGE_APPLICATION_ID", "VONAGE_PRIVATE_KEY"] as const).filter(
+          (name) => get(name).length === 0,
+        );
+        throw new ConfigurationError(
+          `Vonage JWT auth was explicitly requested (--vonage-auth=jwt), but required environment variable(s) are missing: ${missing.join(", ")}.`,
+        );
+      }
+      if (preferred === "basic" && resolved.mode !== "basic") {
+        const missing = (["VONAGE_API_KEY", "VONAGE_API_SECRET"] as const).filter(
+          (name) => get(name).length === 0,
+        );
+        throw new ConfigurationError(
+          `Vonage Basic auth was explicitly requested (--vonage-auth=basic), but required environment variable(s) are missing: ${missing.join(", ")}.`,
+        );
+      }
       if (resolved.mode === "jwt") {
         return vonage({
           applicationId: get("VONAGE_APPLICATION_ID"),

@@ -126,7 +126,7 @@ Validates a message locally by default (dry run, no network calls). Pass `--live
 npx @opencoredev/sms-sdk send --adapter twilio --to +14155550123 --body "Your code is 123456."
 ```
 
-Supports `--from`, repeatable `--media <url>`, `--idempotency-key`, `--webhook-url`, `--validity-period <sec>`, `--live`, `--confirm-to`, `--confirm-from`, and `--json`.
+Supports `--from`, repeatable `--media <url>`, `--webhook-url`, `--validity-period <sec>`, `--vonage-auth <basic|jwt>`, `--live`, `--confirm-to`, `--confirm-from`, and `--json`. Use `--body=...` when message text starts with `--` or `-h`.
 
 ### `sms-sdk lookup`
 
@@ -150,4 +150,4 @@ cat webhook.json | npx @opencoredev/sms-sdk webhooks verify \
 
 ### `sms-sdk mcp`
 
-Starts the zero-dependency stdio MCP server over your configured environment adapters. Runs in dry-run preview mode by default unless `--allow-live-send` is explicitly passed. See [MCP server](/reference/mcp) for tools and HTTP hosting.
+Starts the zero-dependency stdio MCP server over your configured environment adapters. Runs in dry-run preview mode by default unless `--allow-live-send` is explicitly passed. The default CLI client configures no persistent idempotency store (concurrent calls coalesce in-process; cross-call deduplication requires `createSmsMcpServer` with a store-backed `SmsClient`). See [MCP server](/reference/mcp) for tools and HTTP hosting.

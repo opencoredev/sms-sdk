@@ -4,7 +4,7 @@
 
 Add batch `sms.sendMany()`, Bandwidth MMS support, expanded CLI commands, and the zero-dependency `@opencoredev/sms-sdk/mcp` subpath.
 
-- `sms.sendMany(inputs, { concurrency?, signal? })` sends batches with bounded concurrency (integer `1` to `100`, default `1`) and returns settled `{ ok, index, result | error }` items in exact input order so partial failures never discard accepted sends.
+- `sms.sendMany(inputs, { concurrency?, signal? })` sends batches with bounded concurrency (integer `1` to `100`, default `1`) and returns settled `{ ok, index, result | error }` items in exact input order so partial failures never discard accepted sends. Custom implementations of the `SmsClient` interface should add `sendMany`; `createSmsMcpServer` accepts the narrower `SmsMcpClient` (`Pick<SmsClient, "send" | "validate" | "getMessage" | "capabilities">`).
 - `bandwidth()` now supports MMS via `mediaUrls` (mapped to Bandwidth's `media` array; `text` is omitted on media-only MMS).
 - Expanded `sms-sdk` CLI with `providers`, `send` (dry-run by default; `--live` requires `--confirm-to` and `--confirm-from`), `lookup`, `webhooks verify` (supports `--body -` stdin), and `mcp` (dry-run by default unless `--allow-live-send`).
 - New `@opencoredev/sms-sdk/mcp` subpath exporting `createSmsMcpServer`, `serveSmsMcpStdio`, and `createSmsMcpHttpHandler` with zero runtime dependencies.
