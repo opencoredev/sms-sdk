@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -147,7 +147,22 @@ describe("published package", () => {
     const tsc = join(dirname(Bun.resolveSync("typescript/package.json", PACKAGE_DIR)), "bin", "tsc");
     writeFileSync(
       join(consumerDir, "options.ts"),
-      `import { createSmsClient, type SmsSendInput } from "@opencoredev/sms-sdk";
+      `import {
+  createSmsClient,
+  type SmsSendInput,
+  type SmsSendManyItemResult,
+  type SmsSendManyOptions,
+} from "@opencoredev/sms-sdk";
+import {
+  createSmsMcpHttpHandler,
+  createSmsMcpServer,
+  createStdioLineWriter,
+  serveSmsMcpStdio,
+  type SmsMcpClient,
+  type StdioLineWriter,
+  type StdioLineWriterOptions,
+  type StdioWritableStream,
+} from "@opencoredev/sms-sdk/mcp";
 import { twilio } from "@opencoredev/sms-sdk/twilio";
 import { telnyx } from "@opencoredev/sms-sdk/telnyx";
 
@@ -158,6 +173,33 @@ const input: SmsSendInput = {
   providerOptions: { twilio: { shortenUrls: true, extra: { TrafficType: "free" } }, telnyx: { autoDetect: true } },
 };
 void sms.validate(input);
+const batchOptions: SmsSendManyOptions = { concurrency: 4 };
+const batchPromise: Promise<readonly SmsSendManyItemResult[]> = sms.sendMany([input], batchOptions);
+void batchPromise;
+
+const mcpClient: SmsMcpClient = sms;
+const mcpServer = createSmsMcpServer(mcpClient, { allowLiveSend: false });
+const httpHandler = createSmsMcpHttpHandler(mcpServer, {
+  authorize: () => true,
+  maxBatchConcurrency: 4,
+});
+void httpHandler;
+const fakeStream: StdioWritableStream = {
+  write: (_chunk, cb) => {
+    cb?.(null);
+    return true;
+  },
+  on: () => undefined,
+  once: () => undefined,
+};
+const writerOptions: StdioLineWriterOptions = { onError: () => undefined };
+const writer: StdioLineWriter = createStdioLineWriter(fakeStream, writerOptions);
+const emptyInput: AsyncIterable<string> = {
+  async *[Symbol.asyncIterator]() {},
+};
+void serveSmsMcpStdio(mcpServer, { input: emptyInput, write: writer });
+writer.dispose();
+
 // @ts-expect-error unknown Twilio option
 const unknownOption: SmsSendInput = { to: "+14155550123", body: "hi", providerOptions: { twilio: { shortenUrl: true } } };
 // @ts-expect-error vonage is not imported, so it has no key
@@ -171,6 +213,7 @@ export { unknownOption, notImported };
         compilerOptions: {
           strict: true,
           exactOptionalPropertyTypes: true,
+          noUncheckedIndexedAccess: true,
           module: "NodeNext",
           moduleResolution: "NodeNext",
           target: "ES2022",
@@ -257,6 +300,44 @@ export const input: SmsSendInput = {
     expect(help).toContain("mcp");
     const providers = JSON.parse(run("node", [bin, "providers", "--json"], consumerDir)) as Array<{ name: string }>;
     expect(providers.map((p) => p.name)).toEqual(["twilio", "telnyx", "plivo", "vonage", "bandwidth", "sinch"]);
+
+    const mcpInput = [
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }),
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    ].join("\n") + "\n";
+    const mcpResult = spawnSync("node", [bin, "mcp"], {
+      cwd: consumerDir,
+      encoding: "utf8",
+      input: mcpInput,
+      timeout: 30_000,
+      env: {
+        PATH: process.env.PATH,
+        TWILIO_ACCOUNT_SID: "AC0123456789abcdef0123456789abcdef",
+        TWILIO_AUTH_TOKEN: "fixture-token",
+        TWILIO_FROM: "+15005550006",
+      },
+    });
+    expect(mcpResult.status).toBe(0);
+    expect(mcpResult.stderr).toBe("");
+    const frames = mcpResult.stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { jsonrpc: string; id: number; result?: Record<string, unknown> });
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toMatchObject({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { protocolVersion: "2025-06-18" },
+    });
+    const tools = (frames[1]?.result?.tools as Array<{ name: string }> | undefined) ?? [];
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "sms_capabilities",
+      "sms_estimate_segments",
+      "sms_validate",
+      "sms_get_message",
+      "sms_send",
+    ]);
   });
 });
 
