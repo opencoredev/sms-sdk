@@ -1126,12 +1126,22 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     rawInputs: readonly SmsSendInput[],
     rawOptions: SmsSendManyOptions = {},
   ): Promise<readonly SmsSendManyItemResult[]> => {
+    const MAX_JS_ARRAY_LENGTH = 0xffff_ffff;
     let length: number;
     try {
       if (!Array.isArray(rawInputs)) {
         throw new ConfigurationError("sendMany inputs must be an array.");
       }
-      length = rawInputs.length;
+      const rawLength: unknown = rawInputs.length;
+      if (
+        typeof rawLength !== "number" ||
+        !Number.isInteger(rawLength) ||
+        rawLength < 0 ||
+        rawLength > MAX_JS_ARRAY_LENGTH
+      ) {
+        throw new ConfigurationError("sendMany inputs must have a valid non-negative integer length.");
+      }
+      length = rawLength;
     } catch (error) {
       if (error instanceof ConfigurationError) {
         throw error;
@@ -1526,27 +1536,33 @@ function requireOptionalSignal(
   if (value === undefined) {
     return undefined;
   }
-  if (
-    Object.hasOwn(value, "aborted") ||
-    Object.hasOwn(value, "reason") ||
-    Object.hasOwn(value, "addEventListener") ||
-    Object.hasOwn(value, "removeEventListener")
-  ) {
-    throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
-  }
-  if (abortSignalAbortedGetter !== undefined) {
-    try {
+  try {
+    if (typeof value !== "object" || value === null) {
+      throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
+    }
+    if (
+      Object.hasOwn(value, "aborted") ||
+      Object.hasOwn(value, "reason") ||
+      Object.hasOwn(value, "addEventListener") ||
+      Object.hasOwn(value, "removeEventListener")
+    ) {
+      throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
+    }
+    if (abortSignalAbortedGetter !== undefined) {
       abortSignalAbortedGetter.call(value);
       abortSignalReasonGetter?.call(value);
       return value;
-    } catch {
+    }
+    if (!(value instanceof AbortSignal)) {
       throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
     }
-  }
-  if (!(value instanceof AbortSignal)) {
+    return value;
+  } catch (error) {
+    if (error instanceof ConfigurationError) {
+      throw error;
+    }
     throw new ConfigurationError(`${method} signal must be an AbortSignal.`);
   }
-  return value;
 }
 
 function newId(): string {

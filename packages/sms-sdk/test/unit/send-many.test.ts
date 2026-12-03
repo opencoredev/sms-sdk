@@ -307,4 +307,23 @@ describe("sms.sendMany", () => {
     const settled = await sms.sendMany(withThrowingSlot);
     expect(settled.map((entry) => entry.ok)).toEqual([true, false, true]);
   });
+
+  test("maps null/revoked signals and invalid proxied array lengths to ConfigurationError", async () => {
+    const adapter = memory();
+    const sms = createSmsClient({ adapters: [adapter] });
+    const valid: SmsSendInput[] = [{ to: "+14155550123", body: "hi" }];
+
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    await expect(sms.sendMany(valid, { signal: null as unknown as AbortSignal })).rejects.toThrow(ConfigurationError);
+    await expect(sms.sendMany(valid, { signal: revoked.proxy as unknown as AbortSignal })).rejects.toThrow(ConfigurationError);
+
+    for (const badLength of [-1, undefined, 1.5, Number.POSITIVE_INFINITY]) {
+      const proxied = new Proxy(valid, {
+        get: (target, key, receiver) => (key === "length" ? badLength : Reflect.get(target, key, receiver)),
+      });
+      await expect(sms.sendMany(proxied)).rejects.toThrow(ConfigurationError);
+    }
+    expect(adapter.sent).toHaveLength(0);
+  });
 });

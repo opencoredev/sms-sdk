@@ -164,7 +164,8 @@ export async function parseTwilioWebhook(rawOptions: TwilioWebhookOptions): Prom
   const url = resolveSignedUrl(req, options, "twilio");
   const bodyHash = new URL(url).searchParams.get("bodySHA256");
   const contentType = readHeaderString(req.headers, "content-type", "twilio") ?? "";
-  const isJson = contentType.toLowerCase().includes("application/json");
+  const mediaType = (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
+  const isJson = mediaType === "application/json";
   const jsonMode = isJson && (bodyHash !== null || skip);
 
   // JSON signatures cover the URL alone, so the body is parsed only after the

@@ -288,6 +288,24 @@ describe("Twilio JSON bodies (bodySHA256)", () => {
     expect(error).toBeInstanceOf(WebhookPayloadError);
   });
 
+  test("treats form webhooks with application/json in a Content-Type parameter as form-encoded", async () => {
+    const signed = await signedTwilioRequest({
+      authToken: AUTH_TOKEN,
+      url: URL_PUBLIC,
+      params: {
+        MessageSid: TWILIO_MESSAGE_SID,
+        From: "+14155550123",
+        To: "+15005550006",
+        Body: "hello",
+        SmsStatus: "received",
+      },
+    });
+    const headers = new Headers(signed.headers);
+    headers.set("content-type", 'application/x-www-form-urlencoded; profile="application/json"');
+    const req = new Request(signed.url, { method: "POST", headers, body: await signed.text() });
+    await expect(parse(req)).resolves.toMatchObject({ type: "message.received", providerId: TWILIO_MESSAGE_SID });
+  });
+
   test("matches Twilio's published body hash example", async () => {
     const digest = new Uint8Array(
       await crypto.subtle.digest("SHA-256", new TextEncoder().encode('{"CallSid":"CA1234567890ABCDE","Caller":"+12349013030"}')),
