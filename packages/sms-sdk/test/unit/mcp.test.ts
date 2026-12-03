@@ -217,7 +217,12 @@ describe("serveSmsMcpStdio", () => {
       yield '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n';
     }
 
-    await serveSmsMcpStdio(server, { input: chunks(), write: (line) => out.push(line) });
+    await serveSmsMcpStdio(server, {
+      input: chunks(),
+      write: (line) => {
+        out.push(line);
+      },
+    });
     const parsed = out.map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(parsed).toHaveLength(3);
     expect(parsed.find((m) => m["id"] === 1)).toEqual({ jsonrpc: "2.0", id: 1, result: {} });
@@ -232,10 +237,82 @@ describe("serveSmsMcpStdio", () => {
     async function* chunks(): AsyncGenerator<string> {
       yield `${"a".repeat(200)}\n`;
     }
-    await serveSmsMcpStdio(server, { input: chunks(), write: (line) => out.push(line), maxMessageBytes: 64 });
+    await serveSmsMcpStdio(server, {
+      input: chunks(),
+      write: (line) => {
+        out.push(line);
+      },
+      maxMessageBytes: 64,
+    });
     expect(JSON.parse(out[0] ?? "{}")).toMatchObject({
       error: { code: JSON_RPC_ERROR_CODES.invalidRequest, message: "Message too large" },
     });
+  });
+
+  test("rejects nested batches, honors async backpressure, and validates cancellation envelopes", async () => {
+    const sms = createSmsClient({ adapters: [memory()] });
+    const server = createSmsMcpServer(sms);
+
+    // Nested batch array must return -32600 without invoking server.handle on the nested array.
+    let nestedDelegated = 0;
+    const watched = {
+      handle: async (msg: unknown, ctx?: { readonly signal?: AbortSignal }) => {
+        if (Array.isArray(msg)) nestedDelegated += 1;
+        return server.handle(msg, ctx);
+      },
+    };
+    const nestedOut: string[] = [];
+    await serveSmsMcpStdio(watched, {
+      input: (async function* () {
+        yield `${JSON.stringify([[{ jsonrpc: "2.0", id: 1, method: "ping" }], { jsonrpc: "2.0", id: 2, method: "ping" }])}\n`;
+      })(),
+      write: (line) => {
+        nestedOut.push(line);
+      },
+    });
+    expect(nestedDelegated).toBe(0);
+    expect(JSON.parse(nestedOut[0] ?? "[]")).toEqual([
+      { jsonrpc: "2.0", id: null, error: { code: JSON_RPC_ERROR_CODES.invalidRequest, message: "Invalid Request" } },
+      { jsonrpc: "2.0", id: 2, result: {} },
+    ]);
+
+    // A request (with id) for notifications/cancelled is dispatched and returns -32601.
+    const cancelReqOut: string[] = [];
+    await serveSmsMcpStdio(server, {
+      input: (async function* () {
+        yield `${JSON.stringify({ jsonrpc: "2.0", id: 9, method: "notifications/cancelled", params: { requestId: 1 } })}\n`;
+      })(),
+      write: (line) => {
+        cancelReqOut.push(line);
+      },
+    });
+    expect(JSON.parse(cancelReqOut[0] ?? "{}")).toMatchObject({
+      id: 9,
+      error: { code: JSON_RPC_ERROR_CODES.methodNotFound },
+    });
+
+    // Blocked async writer exerts backpressure when maxInFlight is 1.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let writeCount = 0;
+    const running = serveSmsMcpStdio(server, {
+      input: (async function* () {
+        yield `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" })}\n`;
+        yield `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" })}\n`;
+      })(),
+      maxInFlight: 1,
+      write: async () => {
+        writeCount += 1;
+        await gate;
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(writeCount).toBe(1);
+    release();
+    await running;
+    expect(writeCount).toBe(2);
   });
 });
 
@@ -348,5 +425,78 @@ describe("createSmsMcpHttpHandler", () => {
       }),
     );
     expect(notif.status).toBe(202);
+
+    // Content-Type media-type essence check rejects text/plain; note=application/json -> 415
+    const bogusCt = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: { authorization: "Bearer ok", "content-type": "text/plain; note=application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" }),
+      }),
+    );
+    expect(bogusCt.status).toBe(415);
+
+    // Accept quality negotiation: application/json;q=0, text/event-stream -> SSE
+    const qSse = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer ok",
+          "content-type": "application/json",
+          accept: "application/json;q=0, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 10, method: "ping" }),
+      }),
+    );
+    expect(qSse.status).toBe(200);
+    expect(qSse.headers.get("content-type")).toBe("text/event-stream");
+
+    // Unacceptable Accept -> 406
+    const notAcc = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: { authorization: "Bearer ok", "content-type": "application/json", accept: "text/xml" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 11, method: "ping" }),
+      }),
+    );
+    expect(notAcc.status).toBe(406);
+
+    // 2025-06-18 rejects batch requests -> 400
+    const batch202506 = await handler(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer ok",
+          "content-type": "application/json",
+          "mcp-protocol-version": "2025-06-18",
+        },
+        body: JSON.stringify([{ jsonrpc: "2.0", id: 12, method: "ping" }]),
+      }),
+    );
+    expect(batch202506.status).toBe(400);
+
+    // Already-consumed body -> 400
+    const consumed = new Request("https://mcp.example.com", {
+      method: "POST",
+      headers: { authorization: "Bearer ok", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 13, method: "ping" }),
+    });
+    await consumed.text();
+    expect((await handler(consumed)).status).toBe(400);
+
+    // Throwing authorize -> 500
+    const failingAuth = createSmsMcpHttpHandler(server, {
+      authorize: async () => {
+        throw new Error("auth down");
+      },
+    });
+    const authErr = await failingAuth(
+      new Request("https://mcp.example.com", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 14, method: "ping" }),
+      }),
+    );
+    expect(authErr.status).toBe(500);
   });
 });

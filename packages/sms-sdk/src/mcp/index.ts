@@ -16,6 +16,7 @@ export {
   SUPPORTED_MCP_PROTOCOL_VERSIONS,
   type JsonRpcId,
   type McpProtocolVersion,
+  type SmsMcpClient,
   type SmsMcpRequestContext,
   type SmsMcpResponse,
   type SmsMcpServer,

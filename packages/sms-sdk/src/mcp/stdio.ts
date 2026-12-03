@@ -1,9 +1,11 @@
 import { ConfigurationError } from "../core/errors.js";
 import { isRecord } from "../core/http.js";
 import {
+  classifyJsonRpcEnvelope,
   JSON_RPC_ERROR_CODES,
   jsonRpcError,
   requireIntegerOption,
+  type JsonRpcEnvelope,
   type JsonRpcId,
   type SmsMcpServer,
 } from "./server.js";
@@ -12,8 +14,11 @@ import {
 export type SmsMcpStdioOptions = {
   /** Message input stream, such as `process.stdin`. The session ends when it closes. */
   readonly input: AsyncIterable<Uint8Array | string>;
-  /** Writes one newline-terminated JSON-RPC message, such as `(line) => process.stdout.write(line)`. */
-  readonly write: (line: string) => void;
+  /**
+   * Writes one newline-terminated JSON-RPC message. May return a Promise to
+   * exert output backpressure.
+   */
+  readonly write: (line: string) => void | Promise<void>;
   /** Largest accepted message in bytes. Default 1 MiB. */
   readonly maxMessageBytes?: number;
   /** Maximum requests handled concurrently, at least 1. Default 16. */
@@ -27,12 +32,12 @@ const SERVER_BUSY_CODE = -32000;
 type Tracked = {
   readonly message: unknown;
   readonly controller: AbortController;
-  readonly key: string | undefined;
+  readonly key: string;
 };
 
 type Work = {
   readonly item: Tracked;
-  readonly settle: (response: Record<string, unknown> | undefined) => void;
+  readonly settle: (response: Record<string, unknown> | undefined) => Promise<void>;
 };
 
 function isRequestId(value: unknown): value is JsonRpcId {
@@ -50,8 +55,9 @@ function parseJsonLine(line: string): { readonly ok: true; readonly value: unkno
 /**
  * Serves an {@link SmsMcpServer} over newline-delimited JSON on stdio.
  * Stdout carries protocol frames only. Requests run concurrently up to
- * `maxInFlight`, and `notifications/cancelled` aborts the matching queued or
- * running request.
+ * `maxInFlight`, outgoing writes honor async backpressure, and validated
+ * `notifications/cancelled` notifications abort matching queued or active
+ * requests.
  */
 export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdioOptions): Promise<void> {
   if (!isRecord(server) || typeof server.handle !== "function") {
@@ -87,34 +93,42 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
   const pending = new Set<Promise<void>>();
   let buffer = "";
   let discarding = false;
+  let writeChain: Promise<void> = Promise.resolve();
+  let writeError: { readonly value: unknown } | undefined;
 
   const tooLarge = (text: string): boolean =>
     text.length > maxBytes || (text.length * 3 > maxBytes && encoder.encode(text).byteLength > maxBytes);
 
-  const send = (message: unknown): void => {
-    options.write(`${JSON.stringify(message)}\n`);
+  const send = (message: unknown): Promise<void> => {
+    const frame = `${JSON.stringify(message)}\n`;
+    const next = writeChain.then(async () => {
+      if (writeError !== undefined) {
+        return;
+      }
+      try {
+        await options.write(frame);
+      } catch (error) {
+        writeError = { value: error };
+      }
+    });
+    writeChain = next;
+    return next;
   };
 
-  function isCancellation(message: unknown): boolean {
-    return isRecord(message) && message["method"] === "notifications/cancelled";
-  }
-
-  function cancel(message: unknown): void {
-    const params = isRecord(message) ? message["params"] : undefined;
-    if (!isRecord(params)) return;
-    const requestId = params["requestId"];
+  function cancelNotification(params: Record<string, unknown>): void {
+    const requestId = Object.hasOwn(params, "requestId") ? params["requestId"] : undefined;
     if (isRequestId(requestId)) {
       controllers.get(JSON.stringify(requestId))?.abort();
     }
   }
 
-  function track(message: unknown): Tracked {
-    const id = isRecord(message) ? message["id"] : undefined;
-    const key = isRequestId(id) ? JSON.stringify(id) : undefined;
-    const controller = new AbortController();
-    if (key !== undefined) {
-      controllers.set(key, controller);
+  function track(message: unknown, id: JsonRpcId): Tracked | undefined {
+    const key = JSON.stringify(id);
+    if (controllers.has(key)) {
+      return undefined;
     }
+    const controller = new AbortController();
+    controllers.set(key, controller);
     return { message, controller, key };
   }
 
@@ -126,7 +140,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       const response = await server.handle(item.message, { signal: item.controller.signal });
       return item.controller.signal.aborted || !isRecord(response) ? undefined : response;
     } finally {
-      if (item.key !== undefined && controllers.get(item.key) === item.controller) {
+      if (controllers.get(item.key) === item.controller) {
         controllers.delete(item.key);
       }
     }
@@ -139,7 +153,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         return;
       }
       const task = answer(work.item)
-        .then(work.settle)
+        .then((response) => work.settle(response))
         .finally(() => {
           pending.delete(task);
           pump();
@@ -152,23 +166,32 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     return queue.length + count - Math.max(0, maxInFlight - pending.size) <= maxQueued;
   }
 
-  function enqueueBatch(items: readonly unknown[]): void {
-    const tracked = items.map(track);
-    const responses: (Record<string, unknown> | undefined)[] = new Array(tracked.length);
-    let remaining = tracked.length;
-    for (const [index, item] of tracked.entries()) {
-      queue.push({
-        item,
-        settle: (response) => {
-          responses[index] = response;
-          remaining -= 1;
-          if (remaining > 0) return;
-          const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
-          if (answered.length > 0) {
-            send(answered);
-          }
-        },
-      });
+  function classifyBatchItem(raw: unknown):
+    | { readonly kind: "immediate"; readonly response: Record<string, unknown> | undefined }
+    | { readonly kind: "request"; readonly id: JsonRpcId; readonly raw: unknown } {
+    if (Array.isArray(raw)) {
+      return {
+        kind: "immediate",
+        response: jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request"),
+      };
+    }
+    const envelope: JsonRpcEnvelope = classifyJsonRpcEnvelope(raw);
+    switch (envelope.kind) {
+      case "notification":
+        if (envelope.method === "notifications/cancelled") {
+          cancelNotification(envelope.params);
+        }
+        return { kind: "immediate", response: undefined };
+      case "response":
+        return { kind: "immediate", response: undefined };
+      case "invalid":
+        return { kind: "immediate", response: jsonRpcError(envelope.id, envelope.code, envelope.message) };
+      case "request":
+        return { kind: "request", id: envelope.id, raw };
+      default: {
+        const _exhaustive: never = envelope;
+        return _exhaustive;
+      }
     }
   }
 
@@ -177,53 +200,133 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
       return;
     }
     if (tooLarge(line)) {
-      send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
+      void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
       return;
     }
     const parsed = parseJsonLine(line);
     if (!parsed.ok) {
-      send(jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
+      void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
       return;
     }
     const message = parsed.value;
-    if (isCancellation(message)) {
-      cancel(message);
-      return;
-    }
-    if (Array.isArray(message) && message.length > 0) {
-      for (const item of message) {
-        if (isCancellation(item)) cancel(item);
-      }
-      const items = message.filter((item) => !isCancellation(item));
-      if (items.length === 0) return;
-      if (!admits(items.length)) {
-        const busy = items.flatMap((item) => {
-          const id = isRecord(item) ? item["id"] : undefined;
-          return id === undefined ? [] : [jsonRpcError(isRequestId(id) ? id : null, SERVER_BUSY_CODE, "Server busy")];
-        });
-        if (busy.length > 0) send(busy);
+
+    if (Array.isArray(message)) {
+      if (message.length === 0) {
+        void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request"));
         return;
       }
-      enqueueBatch(items);
-    } else {
-      if (!admits(1)) {
-        const id = isRecord(message) ? message["id"] : undefined;
-        if (id !== undefined) {
-          send(jsonRpcError(isRequestId(id) ? id : null, SERVER_BUSY_CODE, "Server busy"));
+      const classified = message.map(classifyBatchItem);
+      const responses: (Record<string, unknown> | undefined)[] = new Array(classified.length);
+      const executable: Array<{ readonly index: number; readonly id: JsonRpcId; readonly raw: unknown }> = [];
+
+      for (const [index, entry] of classified.entries()) {
+        if (entry.kind === "immediate") {
+          responses[index] = entry.response;
+        } else {
+          executable.push({ index, id: entry.id, raw: entry.raw });
+        }
+      }
+
+      if (executable.length === 0) {
+        const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
+        if (answered.length > 0) {
+          void send(answered);
         }
         return;
       }
-      queue.push({
-        item: track(message),
-        settle: (response) => {
-          if (response !== undefined) send(response);
-        },
-      });
+
+      if (!admits(executable.length)) {
+        for (const item of executable) {
+          responses[item.index] = jsonRpcError(item.id, SERVER_BUSY_CODE, "Server busy");
+        }
+        const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
+        if (answered.length > 0) {
+          void send(answered);
+        }
+        return;
+      }
+
+      const trackedItems: Array<{ readonly index: number; readonly item: Tracked }> = [];
+      for (const item of executable) {
+        const tracked = track(item.raw, item.id);
+        if (tracked === undefined) {
+          responses[item.index] = jsonRpcError(item.id, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id");
+        } else {
+          trackedItems.push({ index: item.index, item: tracked });
+        }
+      }
+
+      if (trackedItems.length === 0) {
+        const answered = responses.filter((entry): entry is Record<string, unknown> => entry !== undefined);
+        if (answered.length > 0) {
+          void send(answered);
+        }
+        return;
+      }
+
+      let remaining = trackedItems.length;
+      for (const entry of trackedItems) {
+        queue.push({
+          item: entry.item,
+          settle: async (response) => {
+            responses[entry.index] = response;
+            remaining -= 1;
+            if (remaining > 0) return;
+            const answered = responses.filter((r): r is Record<string, unknown> => r !== undefined);
+            if (answered.length > 0) {
+              await send(answered);
+            }
+          },
+        });
+      }
+      pump();
+      return;
     }
-    pump();
+
+    const envelope = classifyJsonRpcEnvelope(message);
+    switch (envelope.kind) {
+      case "notification":
+        if (envelope.method === "notifications/cancelled") {
+          cancelNotification(envelope.params);
+        }
+        return;
+      case "response":
+        return;
+      case "invalid":
+        void send(jsonRpcError(envelope.id, envelope.code, envelope.message));
+        return;
+      case "request": {
+        if (!admits(1)) {
+          void send(jsonRpcError(envelope.id, SERVER_BUSY_CODE, "Server busy"));
+          return;
+        }
+        const tracked = track(message, envelope.id);
+        if (tracked === undefined) {
+          void send(jsonRpcError(envelope.id, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id"));
+          return;
+        }
+        queue.push({
+          item: tracked,
+          settle: async (response) => {
+            if (response !== undefined) {
+              await send(response);
+            }
+          },
+        });
+        pump();
+        return;
+      }
+      default: {
+        const _exhaustive: never = envelope;
+        void _exhaustive;
+      }
+    }
   }
 
   for await (const chunk of options.input) {
+    if (writeError !== undefined) {
+      break;
+    }
     buffer += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
     let newline = buffer.indexOf("\n");
     while (newline !== -1) {
@@ -238,7 +341,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     }
     if (tooLarge(buffer)) {
       if (!discarding) {
-        send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
+        void send(jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Message too large"));
       }
       buffer = "";
       discarding = true;
@@ -246,10 +349,14 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
   }
 
   buffer += decoder.decode();
-  if (!discarding) {
+  if (!discarding && writeError === undefined) {
     accept(buffer);
   }
   while (pending.size > 0) {
     await Promise.race(pending);
+  }
+  await writeChain;
+  if (writeError !== undefined) {
+    throw writeError.value;
   }
 }

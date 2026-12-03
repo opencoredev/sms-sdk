@@ -1,7 +1,7 @@
 import type { SmsFrom } from "../core/adapters.js";
 import { estimateSegments } from "../core/encoding.js";
 import { ConfigurationError, isSmsError } from "../core/errors.js";
-import { isRecord } from "../core/http.js";
+import { isPlainObject, isRecord } from "../core/http.js";
 import type { SmsClient, SmsSendInput } from "../core/types.js";
 
 /** Supported MCP protocol versions, newest first. */
@@ -29,6 +29,9 @@ export type JsonRpcId = string | number;
 
 /** A JSON-RPC 2.0 response object or batch of responses. */
 export type SmsMcpResponse = Record<string, unknown> | readonly Record<string, unknown>[];
+
+/** Narrow client surface required by {@link createSmsMcpServer}. */
+export type SmsMcpClient = Pick<SmsClient, "send" | "validate" | "getMessage" | "capabilities">;
 
 /** Per-message transport context passed to {@link SmsMcpServer.handle}. */
 export type SmsMcpRequestContext = {
@@ -58,6 +61,13 @@ export interface SmsMcpServer {
    */
   handle(message: unknown, context?: SmsMcpRequestContext): Promise<SmsMcpResponse | undefined>;
 }
+
+/** Discriminated classification of one parsed JSON-RPC 2.0 envelope. */
+export type JsonRpcEnvelope =
+  | { readonly kind: "request"; readonly id: JsonRpcId; readonly method: string; readonly params: Record<string, unknown> }
+  | { readonly kind: "notification"; readonly method: string; readonly params: Record<string, unknown> }
+  | { readonly kind: "response" }
+  | { readonly kind: "invalid"; readonly id: JsonRpcId | null; readonly code: number; readonly message: string };
 
 const DEFAULT_INSTRUCTIONS =
   "SMS SDK tools. Call sms_capabilities first to inspect configured providers and limits. " +
@@ -109,7 +119,7 @@ const MESSAGE_PROPERTIES: Record<string, unknown> = {
   },
   sendAt: {
     type: "string",
-    description: "Optional ISO-8601 timestamp for provider-side scheduled sending.",
+    description: "Optional timezone-qualified ISO-8601 timestamp (e.g. 2026-12-10T15:00:00Z) for scheduled sending.",
   },
   validityPeriodSec: {
     type: "integer",
@@ -190,7 +200,19 @@ const TOOL_DEFINITIONS = [
   },
 ] as const;
 
-const TOOL_NAMES = new Set<string>(TOOL_DEFINITIONS.map((tool) => tool.name));
+type ToolName = (typeof TOOL_DEFINITIONS)[number]["name"];
+
+const TOOL_ALLOWED_KEYS: Readonly<Record<ToolName, ReadonlySet<string>>> = {
+  sms_capabilities: new Set<string>([]),
+  sms_estimate_segments: new Set<string>(["body"]),
+  sms_validate: new Set<string>(Object.keys(MESSAGE_PROPERTIES)),
+  sms_get_message: new Set<string>(["providerId", "adapter"]),
+  sms_send: new Set<string>([...Object.keys(MESSAGE_PROPERTIES), "confirmSend"]),
+};
+
+function isToolName(value: string): value is ToolName {
+  return Object.hasOwn(TOOL_ALLOWED_KEYS, value);
+}
 
 /** Builds a JSON-RPC 2.0 error object. */
 export function jsonRpcError(id: JsonRpcId | null, code: number, message: string): Record<string, unknown> {
@@ -215,6 +237,122 @@ function isRequestId(value: unknown): value is JsonRpcId {
   return typeof value === "string" || (typeof value === "number" && Number.isSafeInteger(value));
 }
 
+function ownProperty(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/**
+ * Classifies one JSON-RPC 2.0 envelope using own properties inside a fault
+ * boundary so throwing getters or proxies fail only their own entry.
+ */
+export function classifyJsonRpcEnvelope(raw: unknown): JsonRpcEnvelope {
+  try {
+    if (!isPlainObject(raw)) {
+      return { kind: "invalid", id: null, code: JSON_RPC_ERROR_CODES.invalidRequest, message: "Invalid Request" };
+    }
+    if (ownProperty(raw, "jsonrpc") !== "2.0") {
+      return { kind: "invalid", id: null, code: JSON_RPC_ERROR_CODES.invalidRequest, message: "Invalid Request" };
+    }
+
+    const hasId = Object.hasOwn(raw, "id");
+    const id = hasId ? raw["id"] : undefined;
+    const hasMethod = Object.hasOwn(raw, "method");
+    const method = hasMethod ? raw["method"] : undefined;
+
+    if (!hasMethod) {
+      const hasResult = Object.hasOwn(raw, "result");
+      const hasError = Object.hasOwn(raw, "error");
+      const validResponseId = hasId && (isRequestId(id) || id === null);
+      const validErrorObject = hasError && isPlainObject(raw["error"]);
+      if (validResponseId && ((hasResult && !hasError) || (!hasResult && validErrorObject))) {
+        return { kind: "response" };
+      }
+      return {
+        kind: "invalid",
+        id: isRequestId(id) ? id : null,
+        code: JSON_RPC_ERROR_CODES.invalidRequest,
+        message: "Invalid Request",
+      };
+    }
+
+    if (typeof method !== "string" || method.length === 0) {
+      return {
+        kind: "invalid",
+        id: isRequestId(id) ? id : null,
+        code: JSON_RPC_ERROR_CODES.invalidRequest,
+        message: "Invalid Request",
+      };
+    }
+
+    const hasParams = Object.hasOwn(raw, "params");
+    const rawParams = hasParams ? raw["params"] : undefined;
+    if (rawParams !== undefined && !isPlainObject(rawParams)) {
+      if (!hasId) {
+        return { kind: "invalid", id: null, code: JSON_RPC_ERROR_CODES.invalidParams, message: "params must be an object" };
+      }
+      return {
+        kind: "invalid",
+        id: isRequestId(id) ? id : null,
+        code: JSON_RPC_ERROR_CODES.invalidParams,
+        message: "params must be an object",
+      };
+    }
+    const params: Record<string, unknown> = rawParams ?? {};
+
+    if (!hasId) {
+      return { kind: "notification", method, params };
+    }
+    if (!isRequestId(id)) {
+      return { kind: "invalid", id: null, code: JSON_RPC_ERROR_CODES.invalidRequest, message: "Invalid Request" };
+    }
+    return { kind: "request", id, method, params };
+  } catch {
+    return { kind: "invalid", id: null, code: JSON_RPC_ERROR_CODES.invalidRequest, message: "Invalid Request" };
+  }
+}
+
+const STRICT_ISO_TIMESTAMP =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+
+/** Parses a timezone-qualified ISO-8601 timestamp with calendar bounds; returns invalid Date otherwise. */
+function parseIsoDate(value: string): Date {
+  const match = STRICT_ISO_TIMESTAMP.exec(value);
+  if (match === null) {
+    return new Date(Number.NaN);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const offsetHour = match[10] === undefined ? 0 : Number(match[10]);
+  const offsetMinute = match[11] === undefined ? 0 : Number(match[11]);
+
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    offsetHour > 23 ||
+    offsetMinute > 59
+  ) {
+    return new Date(Number.NaN);
+  }
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarCheck.getUTCFullYear() !== year ||
+    calendarCheck.getUTCMonth() !== month - 1 ||
+    calendarCheck.getUTCDate() !== day
+  ) {
+    return new Date(Number.NaN);
+  }
+  return new Date(value);
+}
+
 function serializeMcpError(error: unknown): Record<string, unknown> {
   if (isSmsError(error)) {
     return error.toJSON() as unknown as Record<string, unknown>;
@@ -226,29 +364,131 @@ function serializeMcpError(error: unknown): Record<string, unknown> {
   };
 }
 
-function buildSendInputFromArgs(args: Record<string, unknown>): SmsSendInput {
-  const sendAtRaw = args["sendAt"];
-  const sendAt =
-    sendAtRaw === undefined
-      ? undefined
-      : typeof sendAtRaw === "string"
-        ? new Date(sendAtRaw)
-        : (sendAtRaw as Date);
+function parseSenderArg(value: unknown): { readonly ok: true; readonly value: SmsFrom } | { readonly ok: false; readonly message: string } {
+  if (typeof value === "string") {
+    return { ok: true, value: value as SmsFrom };
+  }
+  if (!isPlainObject(value)) {
+    return { ok: false, message: "sender must be a string or plain sender object" };
+  }
+  const keys = Object.keys(value);
+  if (keys.length !== 1) {
+    return { ok: false, message: "sender object must have exactly one of senderId, shortCode, or messagingService" };
+  }
+  const key = keys[0];
+  const raw = key === undefined ? undefined : value[key];
+  if (typeof raw !== "string") {
+    return { ok: false, message: `sender.${String(key)} must be a string` };
+  }
+  if (key === "senderId") return { ok: true, value: { senderId: raw } };
+  if (key === "shortCode") return { ok: true, value: { shortCode: raw } };
+  if (key === "messagingService") return { ok: true, value: { messagingService: raw } };
+  return { ok: false, message: "sender object must have one of senderId, shortCode, or messagingService" };
+}
+
+type ParsedMessageArgs =
+  | { readonly ok: true; readonly input: SmsSendInput }
+  | { readonly ok: false; readonly message: string };
+
+function parseMessageArgs(args: Record<string, unknown>): ParsedMessageArgs {
+  const to = ownProperty(args, "to");
+  const body = ownProperty(args, "body");
+  if (typeof to !== "string") {
+    return { ok: false, message: "to must be a string" };
+  }
+  if (typeof body !== "string") {
+    return { ok: false, message: "body must be a string" };
+  }
+
+  let from: SmsFrom | undefined;
+  if (Object.hasOwn(args, "from") && args["from"] !== undefined) {
+    const parsedFrom = parseSenderArg(args["from"]);
+    if (!parsedFrom.ok) return parsedFrom;
+    from = parsedFrom.value;
+  }
+
+  let fromByAdapter: Readonly<Record<string, SmsFrom>> | undefined;
+  if (Object.hasOwn(args, "fromByAdapter") && args["fromByAdapter"] !== undefined) {
+    const rawMap = args["fromByAdapter"];
+    if (!isPlainObject(rawMap)) {
+      return { ok: false, message: "fromByAdapter must be a plain object" };
+    }
+    const entries: Record<string, SmsFrom> = {};
+    for (const key of Object.keys(rawMap)) {
+      const parsedEntry = parseSenderArg(rawMap[key]);
+      if (!parsedEntry.ok) {
+        return { ok: false, message: `fromByAdapter.${key}: ${parsedEntry.message}` };
+      }
+      entries[key] = parsedEntry.value;
+    }
+    fromByAdapter = entries;
+  }
+
+  let idempotencyKey: string | undefined;
+  if (Object.hasOwn(args, "idempotencyKey") && args["idempotencyKey"] !== undefined) {
+    if (typeof args["idempotencyKey"] !== "string") {
+      return { ok: false, message: "idempotencyKey must be a string" };
+    }
+    idempotencyKey = args["idempotencyKey"];
+  }
+
+  let mediaUrls: readonly string[] | undefined;
+  if (Object.hasOwn(args, "mediaUrls") && args["mediaUrls"] !== undefined) {
+    const rawUrls = args["mediaUrls"];
+    if (!Array.isArray(rawUrls) || !rawUrls.every((entry): entry is string => typeof entry === "string")) {
+      return { ok: false, message: "mediaUrls must be an array of strings" };
+    }
+    mediaUrls = [...rawUrls];
+  }
+
+  let sendAt: Date | undefined;
+  if (Object.hasOwn(args, "sendAt") && args["sendAt"] !== undefined) {
+    if (typeof args["sendAt"] !== "string") {
+      return { ok: false, message: "sendAt must be an ISO-8601 string" };
+    }
+    sendAt = parseIsoDate(args["sendAt"]);
+  }
+
+  let validityPeriodSec: number | undefined;
+  if (Object.hasOwn(args, "validityPeriodSec") && args["validityPeriodSec"] !== undefined) {
+    if (typeof args["validityPeriodSec"] !== "number") {
+      return { ok: false, message: "validityPeriodSec must be a number" };
+    }
+    validityPeriodSec = args["validityPeriodSec"];
+  }
+
+  let webhookUrl: string | undefined;
+  if (Object.hasOwn(args, "webhookUrl") && args["webhookUrl"] !== undefined) {
+    if (typeof args["webhookUrl"] !== "string") {
+      return { ok: false, message: "webhookUrl must be a string" };
+    }
+    webhookUrl = args["webhookUrl"];
+  }
+
   return {
-    to: args["to"] as SmsSendInput["to"],
-    body: args["body"] as string,
-    ...(args["from"] === undefined ? {} : { from: args["from"] as SmsFrom }),
-    ...(args["fromByAdapter"] === undefined
-      ? {}
-      : { fromByAdapter: args["fromByAdapter"] as Readonly<Record<string, SmsFrom>> }),
-    ...(args["idempotencyKey"] === undefined ? {} : { idempotencyKey: args["idempotencyKey"] as string }),
-    ...(args["mediaUrls"] === undefined ? {} : { mediaUrls: args["mediaUrls"] as readonly string[] }),
-    ...(sendAt === undefined ? {} : { sendAt }),
-    ...(args["validityPeriodSec"] === undefined
-      ? {}
-      : { validityPeriodSec: args["validityPeriodSec"] as number }),
-    ...(args["webhookUrl"] === undefined ? {} : { webhookUrl: args["webhookUrl"] as string }),
+    ok: true,
+    input: {
+      to: to as SmsSendInput["to"],
+      body,
+      ...(from === undefined ? {} : { from }),
+      ...(fromByAdapter === undefined ? {} : { fromByAdapter }),
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      ...(mediaUrls === undefined ? {} : { mediaUrls }),
+      ...(sendAt === undefined ? {} : { sendAt }),
+      ...(validityPeriodSec === undefined ? {} : { validityPeriodSec }),
+      ...(webhookUrl === undefined ? {} : { webhookUrl }),
+    },
   };
+}
+
+function validateAllowedKeys(tool: ToolName, args: Record<string, unknown>): string | undefined {
+  const allowed = TOOL_ALLOWED_KEYS[tool];
+  for (const key of Object.keys(args)) {
+    if (!allowed.has(key)) {
+      return `Unknown argument "${key}" for tool "${tool}"`;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -260,7 +500,7 @@ function buildSendInputFromArgs(args: Record<string, unknown>): SmsSendInput {
  * `allowLiveSend: true` is opted into.
  */
 export function createSmsMcpServer(
-  client: SmsClient,
+  client: SmsMcpClient,
   options: SmsMcpServerOptions = {},
 ): SmsMcpServer {
   if (
@@ -294,103 +534,116 @@ export function createSmsMcpServer(
   const allowLiveSend = options.allowLiveSend ?? false;
 
   async function callTool(
-    name: string,
+    name: ToolName,
     args: Record<string, unknown>,
     context: SmsMcpRequestContext,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<{ readonly kind: "ok"; readonly outcome: Record<string, unknown> } | { readonly kind: "invalid_params"; readonly message: string }> {
+    const unknownKeyError = validateAllowedKeys(name, args);
+    if (unknownKeyError !== undefined) {
+      return { kind: "invalid_params", message: unknownKeyError };
+    }
+
     switch (name) {
       case "sms_capabilities":
-        return { ok: true, adapters: client.capabilities() };
+        return { kind: "ok", outcome: { ok: true, adapters: client.capabilities() } };
 
       case "sms_estimate_segments": {
-        const body = args["body"];
+        const body = ownProperty(args, "body");
         if (typeof body !== "string") {
-          return {
-            ok: false,
-            error: { code: "invalid_message", message: "body must be a string.", retrySafe: true },
-          };
+          return { kind: "invalid_params", message: "body must be a string" };
         }
-        return { ok: true, estimate: estimateSegments(body) };
+        return { kind: "ok", outcome: { ok: true, estimate: estimateSegments(body) } };
       }
 
       case "sms_validate": {
-        const input = buildSendInputFromArgs(args);
-        return { ok: true, validation: client.validate(input) };
+        const parsed = parseMessageArgs(args);
+        if (!parsed.ok) {
+          return { kind: "invalid_params", message: parsed.message };
+        }
+        return { kind: "ok", outcome: { ok: true, validation: client.validate(parsed.input) } };
       }
 
       case "sms_get_message": {
-        const providerId = args["providerId"];
-        const adapter = args["adapter"];
+        const providerId = ownProperty(args, "providerId");
+        const adapter = ownProperty(args, "adapter");
         if (typeof providerId !== "string" || providerId.length === 0) {
-          return {
-            ok: false,
-            error: { code: "configuration", message: "providerId must be a non-empty string.", retrySafe: false },
-          };
+          return { kind: "invalid_params", message: "providerId must be a non-empty string" };
         }
         if (adapter !== undefined && typeof adapter !== "string") {
-          return {
-            ok: false,
-            error: { code: "configuration", message: "adapter must be a string.", retrySafe: false },
-          };
+          return { kind: "invalid_params", message: "adapter must be a string" };
         }
         try {
           const status = await client.getMessage(providerId, {
             ...(adapter === undefined ? {} : { adapter }),
             ...(context.signal === undefined ? {} : { signal: context.signal }),
           });
-          return status === undefined ? { ok: true, found: false } : { ok: true, found: true, status };
+          return {
+            kind: "ok",
+            outcome: status === undefined ? { ok: true, found: false } : { ok: true, found: true, status },
+          };
         } catch (error) {
-          return { ok: false, error: serializeMcpError(error) };
+          return { kind: "ok", outcome: { ok: false, error: serializeMcpError(error) } };
         }
       }
 
       case "sms_send": {
-        const input = buildSendInputFromArgs(args);
-        const validation = client.validate(input);
-        const confirmSend = args["confirmSend"];
+        const confirmSend = ownProperty(args, "confirmSend");
         if (confirmSend !== undefined && typeof confirmSend !== "boolean") {
           return {
-            ok: false,
-            dryRun: true,
-            liveSendEnabled: allowLiveSend,
-            error: { code: "invalid_message", message: "confirmSend must be a boolean.", retrySafe: true },
+            kind: "ok",
+            outcome: {
+              ok: false,
+              dryRun: true,
+              liveSendEnabled: allowLiveSend,
+              error: { code: "invalid_message", message: "confirmSend must be a boolean.", retrySafe: true },
+            },
           };
         }
+        const parsed = parseMessageArgs(args);
+        if (!parsed.ok) {
+          return { kind: "invalid_params", message: parsed.message };
+        }
+        const validation = client.validate(parsed.input);
         if (!validation.supported || validation.issues.length > 0) {
           return {
-            ok: false,
-            dryRun: true,
-            liveSendEnabled: allowLiveSend,
-            validation,
+            kind: "ok",
+            outcome: {
+              ok: false,
+              dryRun: true,
+              liveSendEnabled: allowLiveSend,
+              validation,
+            },
           };
         }
         if (confirmSend !== true || !allowLiveSend) {
           return {
-            ok: true,
-            dryRun: true,
-            liveSendEnabled: allowLiveSend,
-            validation,
-            message: allowLiveSend
-              ? "Dry-run preview only. Call sms_send again with confirmSend: true to send this billable message."
-              : "Dry-run preview only. Live sending is disabled on this MCP server (allowLiveSend: false).",
+            kind: "ok",
+            outcome: {
+              ok: true,
+              dryRun: true,
+              liveSendEnabled: allowLiveSend,
+              validation,
+              message: allowLiveSend
+                ? "Dry-run preview only. Call sms_send again with confirmSend: true to send this billable message."
+                : "Dry-run preview only. Live sending is disabled on this MCP server (allowLiveSend: false).",
+            },
           };
         }
         try {
           const result = await client.send(
-            input,
+            parsed.input,
             context.signal === undefined ? undefined : { signal: context.signal },
           );
-          return { ok: true, dryRun: false, result };
+          return { kind: "ok", outcome: { ok: true, dryRun: false, result } };
         } catch (error) {
-          return { ok: false, dryRun: false, error: serializeMcpError(error) };
+          return { kind: "ok", outcome: { ok: false, dryRun: false, error: serializeMcpError(error) } };
         }
       }
 
-      default:
-        return {
-          ok: false,
-          error: { code: "unknown_tool", message: "Unknown tool.", retrySafe: false },
-        };
+      default: {
+        const _exhaustive: never = name;
+        return _exhaustive;
+      }
     }
   }
 
@@ -401,7 +654,7 @@ export function createSmsMcpServer(
   ): Promise<{ readonly result: Record<string, unknown> } | { readonly code: number; readonly message: string }> {
     switch (method) {
       case "initialize": {
-        const requested = params["protocolVersion"];
+        const requested = ownProperty(params, "protocolVersion");
         return {
           result: {
             protocolVersion:
@@ -419,15 +672,31 @@ export function createSmsMcpServer(
       case "tools/list":
         return { result: { tools: TOOL_DEFINITIONS } };
       case "tools/call": {
-        const name = params["name"];
-        const args = params["arguments"];
-        if (typeof name !== "string" || !TOOL_NAMES.has(name)) {
+        const name = ownProperty(params, "name");
+        const hasArgs = Object.hasOwn(params, "arguments");
+        const rawArgs = hasArgs ? params["arguments"] : undefined;
+        if (typeof name !== "string" || !isToolName(name)) {
           return { code: JSON_RPC_ERROR_CODES.invalidParams, message: "Unknown tool" };
         }
-        if (args !== undefined && !isRecord(args)) {
-          return { code: JSON_RPC_ERROR_CODES.invalidParams, message: "arguments must be an object" };
+        if (rawArgs !== undefined && !isPlainObject(rawArgs)) {
+          return { code: JSON_RPC_ERROR_CODES.invalidParams, message: "arguments must be a plain object" };
         }
-        const outcome = await callTool(name, args ?? {}, context);
+        const safeArgs: Record<string, unknown> = {};
+        if (rawArgs !== undefined) {
+          for (const key of Object.keys(rawArgs)) {
+            Object.defineProperty(safeArgs, key, {
+              value: rawArgs[key],
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
+        }
+        const call = await callTool(name, safeArgs, context);
+        if (call.kind === "invalid_params") {
+          return { code: JSON_RPC_ERROR_CODES.invalidParams, message: call.message };
+        }
+        const { outcome } = call;
         return {
           result: {
             content: [{ type: "text", text: JSON.stringify(outcome) }],
@@ -445,38 +714,27 @@ export function createSmsMcpServer(
     message: unknown,
     context: SmsMcpRequestContext,
   ): Promise<Record<string, unknown> | undefined> {
-    if (!isRecord(message) || message["jsonrpc"] !== "2.0") {
-      return jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request");
-    }
-    const id = message["id"];
-    const method = message["method"];
-
-    // Client responses to server-initiated requests; this server sends none.
-    if (method === undefined && id !== undefined) {
-      return undefined;
-    }
-    if (typeof method !== "string") {
-      return jsonRpcError(isRequestId(id) ? id : null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request");
-    }
-    // Notifications never receive a response.
-    if (id === undefined) {
-      return undefined;
-    }
-    if (!isRequestId(id)) {
-      return jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request");
-    }
-    const params = message["params"];
-    if (params !== undefined && !isRecord(params)) {
-      return jsonRpcError(id, JSON_RPC_ERROR_CODES.invalidParams, "params must be an object");
-    }
-
-    try {
-      const reply = await handleRequest(method, params ?? {}, context);
-      return "result" in reply
-        ? { jsonrpc: "2.0", id, result: reply.result }
-        : jsonRpcError(id, reply.code, reply.message);
-    } catch {
-      return jsonRpcError(id, JSON_RPC_ERROR_CODES.internalError, "Internal error");
+    const envelope = classifyJsonRpcEnvelope(message);
+    switch (envelope.kind) {
+      case "notification":
+      case "response":
+        return undefined;
+      case "invalid":
+        return jsonRpcError(envelope.id, envelope.code, envelope.message);
+      case "request": {
+        try {
+          const reply = await handleRequest(envelope.method, envelope.params, context);
+          return "result" in reply
+            ? { jsonrpc: "2.0", id: envelope.id, result: reply.result }
+            : jsonRpcError(envelope.id, reply.code, reply.message);
+        } catch {
+          return jsonRpcError(envelope.id, JSON_RPC_ERROR_CODES.internalError, "Internal error");
+        }
+      }
+      default: {
+        const _exhaustive: never = envelope;
+        return _exhaustive;
+      }
     }
   }
 

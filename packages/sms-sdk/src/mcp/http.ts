@@ -48,6 +48,88 @@ function sseResponse(body: SmsMcpResponse): Response {
   });
 }
 
+function parseMediaTypeEssence(header: string | null): string {
+  if (header === null) {
+    return "";
+  }
+  const semi = header.indexOf(";");
+  return (semi === -1 ? header : header.slice(0, semi)).trim().toLowerCase();
+}
+
+type MediaRange = {
+  readonly type: string;
+  readonly subtype: string;
+  readonly q: number;
+};
+
+function parseAcceptRanges(header: string): readonly MediaRange[] {
+  const ranges: MediaRange[] = [];
+  for (const part of header.split(",")) {
+    const trimmed = part.trim();
+    if (trimmed.length === 0) continue;
+    const segments = trimmed.split(";");
+    const essence = (segments[0] ?? "").trim().toLowerCase();
+    const slash = essence.indexOf("/");
+    if (slash <= 0 || slash === essence.length - 1) continue;
+    const type = essence.slice(0, slash).trim();
+    const subtype = essence.slice(slash + 1).trim();
+    let q = 1;
+    for (let i = 1; i < segments.length; i += 1) {
+      const param = (segments[i] ?? "").trim();
+      const eq = param.indexOf("=");
+      if (eq <= 0) continue;
+      const key = param.slice(0, eq).trim().toLowerCase();
+      if (key !== "q") continue;
+      const rawQ = param.slice(eq + 1).trim();
+      const parsed = Number(rawQ);
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+        q = parsed;
+      } else {
+        q = 0;
+      }
+      break;
+    }
+    ranges.push({ type, subtype, q });
+  }
+  return ranges;
+}
+
+function qualityFor(ranges: readonly MediaRange[], targetType: string, targetSubtype: string): number {
+  let bestSpecificity = -1;
+  let bestQ = 0;
+  for (const range of ranges) {
+    let specificity = -1;
+    if (range.type === targetType && range.subtype === targetSubtype) {
+      specificity = 3;
+    } else if (range.type === targetType && range.subtype === "*") {
+      specificity = 2;
+    } else if (range.type === "*" && range.subtype === "*") {
+      specificity = 1;
+    }
+    if (specificity > bestSpecificity || (specificity === bestSpecificity && range.q > bestQ)) {
+      bestSpecificity = specificity;
+      bestQ = range.q;
+    }
+  }
+  return bestSpecificity === -1 ? 0 : bestQ;
+}
+
+function negotiateAccept(header: string | null): "json" | "sse" | "not_acceptable" {
+  if (header === null || header.trim().length === 0) {
+    return "json";
+  }
+  const ranges = parseAcceptRanges(header);
+  if (ranges.length === 0) {
+    return "not_acceptable";
+  }
+  const jsonQ = qualityFor(ranges, "application", "json");
+  const sseQ = qualityFor(ranges, "text", "event-stream");
+  if (jsonQ === 0 && sseQ === 0) {
+    return "not_acceptable";
+  }
+  return sseQ > jsonQ ? "sse" : "json";
+}
+
 /**
  * Creates a stateless MCP Streamable HTTP handler (`Request -> Response`) for
  * Bun, Node, Deno, Cloudflare Workers, Next.js route handlers, and Hono.
@@ -92,7 +174,12 @@ export function createSmsMcpHttpHandler(
       return response;
     }
 
-    const authorized = await options.authorize(request);
+    let authorized: unknown;
+    try {
+      authorized = await options.authorize(request);
+    } catch {
+      return jsonResponse(500, jsonRpcError(null, JSON_RPC_ERROR_CODES.internalError, "Authorization failed"));
+    }
     if (authorized !== true) {
       return jsonResponse(401, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Unauthorized"));
     }
@@ -105,14 +192,30 @@ export function createSmsMcpHttpHandler(
       );
     }
 
-    if (!(request.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) {
+    if (parseMediaTypeEssence(request.headers.get("content-type")) !== "application/json") {
       return jsonResponse(
         415,
         jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Content-Type must be application/json"),
       );
     }
 
-    const text = await readBoundedText(request, maxBodyBytes);
+    const format = negotiateAccept(request.headers.get("accept"));
+    if (format === "not_acceptable") {
+      return jsonResponse(
+        406,
+        jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Accept must allow application/json or text/event-stream"),
+      );
+    }
+
+    let text: string | undefined;
+    try {
+      if (request.bodyUsed) {
+        return jsonResponse(400, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Request body could not be read"));
+      }
+      text = await readBoundedText(request, maxBodyBytes);
+    } catch {
+      return jsonResponse(400, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Request body could not be read"));
+    }
     if (text === undefined) {
       return jsonResponse(413, jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Body too large"));
     }
@@ -124,14 +227,22 @@ export function createSmsMcpHttpHandler(
       return jsonResponse(400, jsonRpcError(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
     }
 
+    if (version === "2025-06-18" && Array.isArray(message)) {
+      return jsonResponse(
+        400,
+        jsonRpcError(
+          null,
+          JSON_RPC_ERROR_CODES.invalidRequest,
+          "Batch requests are not supported in MCP protocol version 2025-06-18",
+        ),
+      );
+    }
+
     const response = await server.handle(message, { signal: request.signal });
     if (response === undefined) {
       return new Response(null, { status: 202 });
     }
 
-    const accept = (request.headers.get("accept") ?? "").toLowerCase();
-    return accept.includes("text/event-stream") && !accept.includes("application/json")
-      ? sseResponse(response)
-      : jsonResponse(200, response);
+    return format === "sse" ? sseResponse(response) : jsonResponse(200, response);
   };
 }
