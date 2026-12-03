@@ -497,11 +497,12 @@ function hasLoneSurrogate(text: string): boolean {
 function collectBatchRequestKeys(message: readonly unknown[]): Set<string> {
   const keys = new Set<string>();
   for (const item of message) {
-    if (!Array.isArray(item) && isRecord(item) && Object.hasOwn(item, "id")) {
-      const id = item["id"];
-      if (isRequestId(id)) {
-        keys.add(JSON.stringify(id));
-      }
+    if (Array.isArray(item)) {
+      continue;
+    }
+    const envelope = classifyJsonRpcEnvelope(item);
+    if (envelope.kind === "request") {
+      keys.add(JSON.stringify(envelope.id));
     }
   }
   return keys;
