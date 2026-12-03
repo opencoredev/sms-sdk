@@ -151,7 +151,10 @@ export type SmsSendOptions = {
   readonly signal?: AbortSignal;
 };
 
-/** Options for {@link SmsClient.sendMany}. */
+/**
+ * Options for {@link SmsClient.sendMany}. Batches accept up to 1,000,000
+ * messages per call; larger inputs throw `ConfigurationError` before sending.
+ */
 export type SmsSendManyOptions = {
   /**
    * Maximum number of messages sent concurrently. Must be an integer from 1 to

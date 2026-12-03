@@ -50,6 +50,7 @@ const DEFAULT_TTL_SEC = 86_400;
 const DEFAULT_STALE_RESERVATION_SEC = 300;
 const DEFAULT_SEND_MANY_CONCURRENCY = 1;
 const MAX_SEND_MANY_CONCURRENCY = 100;
+const MAX_SEND_MANY_ITEMS = 1_000_000;
 
 type InFlightState = {
   readonly attempts: SendAttempt[];
@@ -1126,20 +1127,17 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     rawInputs: readonly SmsSendInput[],
     rawOptions: SmsSendManyOptions = {},
   ): Promise<readonly SmsSendManyItemResult[]> => {
-    const MAX_JS_ARRAY_LENGTH = 0xffff_ffff;
     let length: number;
     try {
       if (!Array.isArray(rawInputs)) {
         throw new ConfigurationError("sendMany inputs must be an array.");
       }
       const rawLength: unknown = rawInputs.length;
-      if (
-        typeof rawLength !== "number" ||
-        !Number.isInteger(rawLength) ||
-        rawLength < 0 ||
-        rawLength > MAX_JS_ARRAY_LENGTH
-      ) {
+      if (typeof rawLength !== "number" || !Number.isInteger(rawLength) || rawLength < 0) {
         throw new ConfigurationError("sendMany inputs must have a valid non-negative integer length.");
+      }
+      if (rawLength > MAX_SEND_MANY_ITEMS) {
+        throw new ConfigurationError(`sendMany accepts at most ${MAX_SEND_MANY_ITEMS} messages per call.`);
       }
       length = rawLength;
     } catch (error) {
@@ -1189,29 +1187,29 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
       | { readonly kind: "ok"; readonly index: number; readonly input: SmsSendInput }
       | { readonly kind: "error"; readonly index: number; readonly error: SmsError };
 
-    const entries: BatchEntry[] = new Array<BatchEntry>(length);
+    const entries: BatchEntry[] = [];
     for (let index = 0; index < length; index += 1) {
       try {
         const rawItem: unknown = rawInputs[index];
         if (!isRecord(rawItem)) {
-          entries[index] = { kind: "error", index, error: issueToError(MESSAGE_NOT_OBJECT_ISSUE) };
+          entries.push({ kind: "error", index, error: issueToError(MESSAGE_NOT_OBJECT_ISSUE) });
         } else {
-          entries[index] = {
+          entries.push({
             kind: "ok",
             index,
             input: snapshotSendInput(rawItem as SmsSendInput, names),
-          };
+          });
         }
       } catch (error) {
-        entries[index] = {
+        entries.push({
           kind: "error",
           index,
           error: error instanceof InvalidMessageError ? error : issueToError(MESSAGE_NOT_OBJECT_ISSUE),
-        };
+        });
       }
     }
 
-    const results = new Array<SmsSendManyItemResult>(length);
+    const results: SmsSendManyItemResult[] = Array.from({ length });
     const sendOptions: SmsSendOptions | undefined = signal === undefined ? undefined : { signal };
     let nextIndex = 0;
 

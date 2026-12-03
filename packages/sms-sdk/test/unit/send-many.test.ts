@@ -318,11 +318,21 @@ describe("sms.sendMany", () => {
     await expect(sms.sendMany(valid, { signal: null as unknown as AbortSignal })).rejects.toThrow(ConfigurationError);
     await expect(sms.sendMany(valid, { signal: revoked.proxy as unknown as AbortSignal })).rejects.toThrow(ConfigurationError);
 
-    for (const badLength of [-1, undefined, 1.5, Number.POSITIVE_INFINITY]) {
+    for (const badLength of [-1, undefined, 1.5, Number.POSITIVE_INFINITY, 1_000_001]) {
+      let slotAccessed = false;
       const proxied = new Proxy(valid, {
-        get: (target, key, receiver) => (key === "length" ? badLength : Reflect.get(target, key, receiver)),
+        get: (target, key, receiver) => {
+          if (key === "length") {
+            return badLength;
+          }
+          if (key === "0") {
+            slotAccessed = true;
+          }
+          return Reflect.get(target, key, receiver);
+        },
       });
       await expect(sms.sendMany(proxied)).rejects.toThrow(ConfigurationError);
+      expect(slotAccessed).toBe(false);
     }
     expect(adapter.sent).toHaveLength(0);
   });
