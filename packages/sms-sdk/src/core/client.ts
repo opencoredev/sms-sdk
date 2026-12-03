@@ -52,6 +52,14 @@ const DEFAULT_SEND_MANY_CONCURRENCY = 1;
 const MAX_SEND_MANY_CONCURRENCY = 100;
 const MAX_SEND_MANY_ITEMS = 1_000_000;
 
+function isInvalidMessageError(value: unknown): value is InvalidMessageError {
+  try {
+    return value instanceof InvalidMessageError;
+  } catch {
+    return false;
+  }
+}
+
 type InFlightState = {
   readonly attempts: SendAttempt[];
 };
@@ -1204,7 +1212,7 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
         entries.push({
           kind: "error",
           index,
-          error: error instanceof InvalidMessageError ? error : issueToError(MESSAGE_NOT_OBJECT_ISSUE),
+          error: isInvalidMessageError(error) ? error : issueToError(MESSAGE_NOT_OBJECT_ISSUE),
         });
       }
     }

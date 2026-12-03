@@ -83,7 +83,7 @@ export type HttpRequest = {
 export async function exchange(fetcher: FetchLike, url: string, init: HttpRequest): Promise<HttpExchange> {
   try {
     const response = await fetcher(url, init);
-    const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
+    const text = await readBoundedText(response, MAX_RESPONSE_BYTES, { signal: init.signal });
     if (text === undefined) {
       return {
         kind: "failed",

@@ -79,6 +79,35 @@ describe("exchange body limit", () => {
     expect(error).toBeInstanceOf(HandoffUnknownError);
     expect(error).toMatchObject({ reason: "malformed_response", retrySafe: false });
   });
+
+  test("aborts a stalled provider response body stream when init.signal aborts", async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    const fetcher: FetchLike = async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start() {},
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200 },
+      );
+    const pending = exchange(fetcher, "https://example.test", {
+      method: "POST",
+      headers: {},
+      body: "",
+      signal: controller.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort();
+    const outcome = await Promise.race([
+      pending,
+      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error("exchange hung on stalled body")), 200)),
+    ]);
+    expect(outcome).toMatchObject({ kind: "failed", reason: "network" });
+    expect(cancelled).toBe(true);
+  });
 });
 
 describe("Basic authorization encoding", () => {

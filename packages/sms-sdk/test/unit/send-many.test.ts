@@ -3,6 +3,7 @@ import {
   ConfigurationError,
   createSmsClient,
   HandoffUnknownError,
+  InvalidMessageError,
   InvalidRecipientError,
   memoryIdempotencyStore,
   PolicyRejectedError,
@@ -306,6 +307,19 @@ describe("sms.sendMany", () => {
     });
     const settled = await sms.sendMany(withThrowingSlot);
     expect(settled.map((entry) => entry.ok)).toEqual([true, false, true]);
+
+    // A slot getter throwing a revoked Proxy must still fail only that slot.
+    const revokedThrow = Proxy.revocable({}, {});
+    revokedThrow.revoke();
+    const withRevokedThrow: SmsSendInput[] = [first, first, second];
+    Object.defineProperty(withRevokedThrow, 1, {
+      get() {
+        throw revokedThrow.proxy;
+      },
+    });
+    const settledRevoked = await sms.sendMany(withRevokedThrow);
+    expect(settledRevoked.map((entry) => entry.ok)).toEqual([true, false, true]);
+    expect(settledRevoked[1]?.ok === false && settledRevoked[1].error instanceof InvalidMessageError).toBe(true);
   });
 
   test("maps null/revoked signals and invalid proxied array lengths to ConfigurationError", async () => {
