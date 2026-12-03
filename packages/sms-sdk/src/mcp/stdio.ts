@@ -110,7 +110,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
   const controllers = new Map<string, AbortController>();
   const notificationControllers = new Set<AbortController>();
   const queue: Work[] = [];
-  const pending = new Set<Promise<void>>();
+  let inFlight = 0;
   let lineChunks: Uint8Array[] = [];
   let lineBytes = 0;
   let lineInvalidUtf8 = false;
@@ -337,13 +337,13 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
   }
 
   function pump(): void {
-    while (pending.size < maxInFlight && transportState.writeError === undefined) {
+    while (inFlight < maxInFlight && transportState.writeError === undefined) {
       const work = queue.shift();
       if (work === undefined) {
         return;
       }
-      let task!: Promise<void>;
-      task = (async () => {
+      inFlight += 1;
+      void (async () => {
         try {
           if (work.kind === "request") {
             const response = await answer(work.item);
@@ -351,7 +351,7 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
           } else {
             try {
               if (!work.controller.signal.aborted && transportState.writeError === undefined) {
-                await server.handle(work.message, { signal: work.controller.signal });
+                await Promise.resolve().then(() => server.handle(work.message, { signal: work.controller.signal }));
               }
             } catch {
               // Notifications never emit JSON-RPC replies even when a custom handler throws.
@@ -365,21 +365,20 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
         } catch {
           // Handler rejections become -32603 replies and writer failures route to failTransport.
         } finally {
-          pending.delete(task);
+          inFlight -= 1;
           pump();
-          if (pending.size === 0 && queue.length === 0 && onDrainComplete !== undefined) {
+          if (inFlight === 0 && queue.length === 0 && onDrainComplete !== undefined) {
             const done = onDrainComplete;
             onDrainComplete = undefined;
             done();
           }
         }
       })();
-      pending.add(task);
     }
   }
 
   function admits(count: number): boolean {
-    return queue.length + count - Math.max(0, maxInFlight - pending.size) <= maxQueued;
+    return queue.length + count - Math.max(0, maxInFlight - inFlight) <= maxQueued;
   }
 
   function classifyBatchItem(raw: unknown):
@@ -829,9 +828,9 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     await flushLine();
   }
 
-  if (pending.size > 0 && currentWriteError() === undefined) {
+  if (inFlight > 0 && currentWriteError() === undefined) {
     await new Promise<void>((resolve) => {
-      if (pending.size === 0 || currentWriteError() !== undefined) {
+      if (inFlight === 0 || currentWriteError() !== undefined) {
         resolve();
         return;
       }

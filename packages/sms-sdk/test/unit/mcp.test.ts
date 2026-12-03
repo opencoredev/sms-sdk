@@ -1589,5 +1589,32 @@ describe("MCP round-2 hardening regressions", () => {
       },
     );
     expect(throwOut).toEqual([{ jsonrpc: "2.0", id: 7, result: {} }]);
+
+    // A synchronous throw from a custom notification handler frees the worker slot and drains cleanly at EOF.
+    const syncThrowOut: unknown[] = [];
+    await serveSmsMcpStdio(
+      {
+        handle(msg) {
+          const m = msg as { method?: string; id?: number };
+          if (m.method === "notifications/initialized") {
+            throw new Error("sync notif boom");
+          }
+          return Promise.resolve({ jsonrpc: "2.0", id: m.id, result: {} });
+        },
+      },
+      {
+        maxInFlight: 1,
+        maxQueued: 0,
+        input: (async function* () {
+          yield `${JSON.stringify(initialized)}\n`;
+          await new Promise((resolve) => setImmediate(resolve));
+          yield `${JSON.stringify({ jsonrpc: "2.0", id: 8, method: "ping" })}\n`;
+        })(),
+        write: (line) => {
+          syncThrowOut.push(JSON.parse(line));
+        },
+      },
+    );
+    expect(syncThrowOut).toEqual([{ jsonrpc: "2.0", id: 8, result: {} }]);
   });
 });
