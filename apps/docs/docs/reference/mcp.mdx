@@ -18,7 +18,25 @@ Start the stdio MCP server over whichever providers are configured in your envir
 npx @opencoredev/sms-sdk mcp
 ```
 
-Live sending is disabled by default: `sms_send` returns a dry-run validation preview even if the caller passes `confirmSend: true`. Opt into live sending explicitly with `--allow-live-send`. See [Doctor CLI](/reference/doctor-cli#sms-sdk-mcp) for flags.
+Or register it in an MCP client configuration (Claude Desktop, Cursor, or any `mcpServers` host):
+
+```json
+{
+  "mcpServers": {
+    "sms-sdk": {
+      "command": "npx",
+      "args": ["-y", "@opencoredev/sms-sdk", "mcp"],
+      "env": {
+        "TWILIO_ACCOUNT_SID": "AC...",
+        "TWILIO_AUTH_TOKEN": "...",
+        "TWILIO_FROM": "+15005550006"
+      }
+    }
+  }
+}
+```
+
+Live sending is disabled by default: `sms_send` returns a dry-run validation preview even if the caller passes `confirmSend: true`. Opt into live sending explicitly with `--allow-live-send`. See [CLI](/reference/doctor-cli#sms-sdk-mcp) for flags.
 
 ## Programmatic stdio server
 

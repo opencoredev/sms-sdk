@@ -273,7 +273,7 @@ for (const item of settled) {
 }
 ```
 
-- `inputs`: up to `1,000,000` messages per call. Larger arrays throw `ConfigurationError` before snapshotting or sending.
+- `inputs`: up to `1,000,000` messages per call. Larger arrays throw `ConfigurationError` before snapshotting or sending. Because `sendMany` snapshots all inputs upfront to protect queued recipients from caller mutations, chunk very large campaigns (for example a few thousand messages per call) to keep peak memory bounded on serverless runtimes.
 - `options.concurrency`: positive integer from `1` to `100`. Defaults to `1` (sequential in input order) so batches do not surprise provider rate limits. Results always match input order regardless of concurrency.
 - `options.signal`: cancels queued and in-flight sends. Queued items that have not started settle with `SendAbortedError`; in-flight items follow the same abort semantics as `send()`.
 - Throws `ConfigurationError` before sending anything when `inputs` is not an array or `options`, `concurrency`, or `signal` is invalid.
