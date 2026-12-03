@@ -985,6 +985,117 @@ describe("serveSmsMcpStdio", () => {
     });
     expect(frames0326).toHaveLength(2);
     expect(frames0326[1]).toEqual([{ jsonrpc: "2.0", id: 2, result: {} }]);
+
+    // 3. Queued cancelled initialize settles negotiation immediately so a deferred batch can cancel an in-flight request.
+    let slowAborted = false;
+    const deadlockFrames: unknown[] = [];
+    await serveSmsMcpStdio(
+      {
+        async handle(msg, ctx) {
+          const m = msg as { id: number; method: string };
+          if (m.id === 1) {
+            await new Promise<void>((resolve) => {
+              ctx?.signal?.addEventListener("abort", () => {
+                slowAborted = true;
+                resolve();
+              });
+            });
+            return undefined;
+          }
+          return { jsonrpc: "2.0", id: m.id, result: {} };
+        },
+      },
+      {
+        maxInFlight: 1,
+        input: (async function* () {
+          yield `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "slow" })}\n`;
+          yield `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-06-18" } })}\n`;
+          yield `${JSON.stringify([{ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } }, { jsonrpc: "2.0", id: 3, method: "ping" }])}\n`;
+          yield `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 2 } })}\n`;
+        })(),
+        write: (line) => {
+          deadlockFrames.push(JSON.parse(line));
+        },
+      },
+    );
+    expect(slowAborted).toBe(true);
+    expect(deadlockFrames).toEqual([[{ jsonrpc: "2.0", id: 3, result: {} }]]);
+
+    // 4. Standalone cancellation cancels a request waiting inside a deferred legacy batch.
+    let releaseInit!: () => void;
+    const initGate = new Promise<void>((resolve) => {
+      releaseInit = resolve;
+    });
+    const deferredCancelHandled: number[] = [];
+    const deferredCancelFrames: unknown[] = [];
+    await serveSmsMcpStdio(
+      {
+        async handle(msg) {
+          const m = msg as { id: number; method: string };
+          deferredCancelHandled.push(m.id);
+          if (m.method === "initialize") {
+            await initGate;
+            return { jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-03-26" } };
+          }
+          return { jsonrpc: "2.0", id: m.id, result: {} };
+        },
+      },
+      {
+        input: (async function* () {
+          yield `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } })}\n`;
+          yield `${JSON.stringify([{ jsonrpc: "2.0", id: 2, method: "ping" }, { jsonrpc: "2.0", id: 3, method: "ping" }])}\n`;
+          yield `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 2 } })}\n`;
+          releaseInit();
+        })(),
+        write: (line) => {
+          deferredCancelFrames.push(JSON.parse(line));
+        },
+      },
+    );
+    expect(deferredCancelHandled).toEqual([1, 3]);
+    expect(deferredCancelFrames).toEqual([
+      { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-03-26" } },
+      [{ jsonrpc: "2.0", id: 3, result: {} }],
+    ]);
+
+    // 5. Negotiation follows the actual wire-serialized initialize reply (BigInt -> -32603, toJSON override -> 2025-03-26)
+    // and preserves options.write receiver `this`.
+    for (const mode of ["bigint", "tojson"] as const) {
+      const writerObj = {
+        frames: [] as unknown[],
+        input: (async function* () {
+          yield `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } })}\n`;
+          yield `${JSON.stringify([{ jsonrpc: "2.0", id: 2, method: "ping" }])}\n`;
+        })(),
+        write(line: string) {
+          this.frames.push(JSON.parse(line));
+        },
+      };
+      await serveSmsMcpStdio(
+        {
+          async handle(msg) {
+            const m = msg as { id: number; method: string };
+            if (m.method === "initialize") {
+              if (mode === "bigint") {
+                return { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18", extra: 1n } };
+              }
+              return {
+                jsonrpc: "2.0",
+                id: 1,
+                result: { protocolVersion: "2025-06-18" },
+                toJSON() {
+                  return { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-03-26" } };
+                },
+              };
+            }
+            return { jsonrpc: "2.0", id: m.id, result: {} };
+          },
+        },
+        writerObj,
+      );
+      expect(writerObj.frames).toHaveLength(2);
+      expect(writerObj.frames[1]).toEqual([{ jsonrpc: "2.0", id: 2, result: {} }]);
+    }
   });
 
 });

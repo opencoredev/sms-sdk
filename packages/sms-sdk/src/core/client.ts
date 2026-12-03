@@ -14,7 +14,6 @@ import {
   IdempotencyConflictError,
   IdempotencyInProgressError,
   InvalidMessageError,
-  isSmsError,
   MessageLookupError,
   PolicyRejectedError,
   sanitizeDiagnosticToken,
@@ -1136,38 +1135,40 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     rawInputs: readonly SmsSendInput[],
     rawOptions: SmsSendManyOptions = {},
   ): Promise<readonly SmsSendManyItemResult[]> => {
-    let length: number;
+    let isArr = false;
+    let rawLength: unknown;
     try {
-      if (!Array.isArray(rawInputs)) {
-        throw new ConfigurationError("sendMany inputs must be an array.");
+      isArr = Array.isArray(rawInputs);
+      if (isArr) {
+        rawLength = rawInputs.length;
       }
-      const rawLength: unknown = rawInputs.length;
-      if (typeof rawLength !== "number" || !Number.isInteger(rawLength) || rawLength < 0) {
-        throw new ConfigurationError("sendMany inputs must have a valid non-negative integer length.");
-      }
-      if (rawLength > MAX_SEND_MANY_ITEMS) {
-        throw new ConfigurationError(`sendMany accepts at most ${MAX_SEND_MANY_ITEMS} messages per call.`);
-      }
-      length = rawLength;
-    } catch (error) {
-      if (isSmsError(error) && error.code === "configuration") {
-        throw error;
-      }
+    } catch {
       throw new ConfigurationError("sendMany inputs must be an array.");
     }
+    if (!isArr) {
+      throw new ConfigurationError("sendMany inputs must be an array.");
+    }
+    if (typeof rawLength !== "number" || !Number.isInteger(rawLength) || rawLength < 0) {
+      throw new ConfigurationError("sendMany inputs must have a valid non-negative integer length.");
+    }
+    if (rawLength > MAX_SEND_MANY_ITEMS) {
+      throw new ConfigurationError(`sendMany accepts at most ${MAX_SEND_MANY_ITEMS} messages per call.`);
+    }
+    const length = rawLength;
 
+    let optionsIsRecord = false;
     let rawConcurrency: unknown;
     let rawSignal: AbortSignal | undefined;
     try {
-      if (!isRecord(rawOptions)) {
-        throw new ConfigurationError("sendMany options must be an object.");
+      optionsIsRecord = isRecord(rawOptions);
+      if (optionsIsRecord) {
+        rawConcurrency = rawOptions.concurrency;
+        rawSignal = rawOptions.signal;
       }
-      rawConcurrency = rawOptions.concurrency;
-      rawSignal = rawOptions.signal;
-    } catch (error) {
-      if (isSmsError(error) && error.code === "configuration") {
-        throw error;
-      }
+    } catch {
+      throw new ConfigurationError("sendMany options must be an object.");
+    }
+    if (!optionsIsRecord) {
       throw new ConfigurationError("sendMany options must be an object.");
     }
 

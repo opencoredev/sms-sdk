@@ -494,25 +494,16 @@ function hasLoneSurrogate(text: string): boolean {
   return false;
 }
 
-function serializeSingleFrame(id: JsonRpcId, response: Record<string, unknown>): string {
-  return `${encodeJsonRpcReply(response, id)}\n`;
-}
-
-function serializeBatchFrame(
-  entries: readonly { readonly response: Record<string, unknown>; readonly fallbackId: JsonRpcId | null }[],
-): string {
-  return `[${entries.map((entry) => encodeJsonRpcReply(entry.response, entry.fallbackId)).join(",")}]\n`;
-}
-
-function extractNegotiatedProtocolVersion(id: JsonRpcId, response: Record<string, unknown>): string | undefined {
+function extractNegotiatedProtocolVersionFromWire(id: JsonRpcId, wire: string): string | undefined {
   try {
-    if (response["jsonrpc"] !== "2.0" || response["id"] !== id) {
+    const parsed: unknown = JSON.parse(wire);
+    if (!isRecord(parsed) || parsed["jsonrpc"] !== "2.0" || parsed["id"] !== id) {
       return undefined;
     }
-    if (Object.hasOwn(response, "error") || !Object.hasOwn(response, "result")) {
+    if (Object.hasOwn(parsed, "error") || !Object.hasOwn(parsed, "result")) {
       return undefined;
     }
-    const result = response["result"];
+    const result = parsed["result"];
     if (!isRecord(result)) {
       return undefined;
     }
@@ -668,6 +659,7 @@ function createStdioDispatcher(
   const notificationControllers = new Set<AbortController>();
   const queue: Work[] = [];
   const pendingInits = new Set<Promise<void>>();
+  const deferredBatches = new Set<{ readonly cancelledKeys: Set<string> }>();
   let inFlight = 0;
   let pendingDeferred = 0;
   let deferredBatchChain: Promise<void> = Promise.resolve();
@@ -691,7 +683,11 @@ function createStdioDispatcher(
   const cancelNotification = (params: Record<string, unknown>): void => {
     const requestId = Object.hasOwn(params, "requestId") ? params["requestId"] : undefined;
     if (isRequestId(requestId)) {
-      controllers.get(JSON.stringify(requestId))?.abort();
+      const key = JSON.stringify(requestId);
+      controllers.get(key)?.abort();
+      for (const batch of deferredBatches) {
+        batch.cancelledKeys.add(key);
+      }
     }
   };
 
@@ -713,7 +709,16 @@ function createStdioDispatcher(
       pendingInits.delete(initPromise);
       resolveInit();
     };
+    // Settle negotiation wait immediately on cancellation even if initialize is still queued behind another request.
+    controller.signal.addEventListener("abort", onSettled, { once: true });
     return { message, id, controller, key, isInitialize: true, onSettled };
+  };
+
+  const recordNegotiatedFromWire = (id: JsonRpcId, wire: string): void => {
+    const version = extractNegotiatedProtocolVersionFromWire(id, wire);
+    if (version !== undefined) {
+      negotiatedProtocolVersion = version;
+    }
   };
 
   const answer = async (item: Tracked): Promise<Record<string, unknown> | undefined> => {
@@ -728,12 +733,6 @@ function createStdioDispatcher(
       if (!isRecord(response)) {
         return jsonRpcError(item.id, JSON_RPC_ERROR_CODES.internalError, "Internal error");
       }
-      if (item.isInitialize) {
-        const version = extractNegotiatedProtocolVersion(item.id, response);
-        if (version !== undefined) {
-          negotiatedProtocolVersion = version;
-        }
-      }
       return response;
     } catch {
       if (item.controller.signal.aborted || transportState.writeError !== undefined) {
@@ -744,7 +743,6 @@ function createStdioDispatcher(
       if (controllers.get(item.key) === item.controller) {
         controllers.delete(item.key);
       }
-      item.onSettled?.();
     }
   };
 
@@ -825,7 +823,7 @@ function createStdioDispatcher(
     }
   };
 
-  const dispatchBatchArray = (message: readonly unknown[]): void => {
+  const dispatchBatchArray = (message: readonly unknown[], preCancelledKeys?: ReadonlySet<string>): void => {
     const output = getOutput();
     if (transportState.writeError !== undefined) {
       return;
@@ -848,6 +846,7 @@ function createStdioDispatcher(
     const classified = message.map(classifyBatchItem);
     const responses: (Record<string, unknown> | undefined)[] = Array.from({ length: classified.length });
     const slotFallbackIds: (JsonRpcId | null)[] = Array.from<JsonRpcId | null>({ length: classified.length }).fill(null);
+    const slotIsInitialize: boolean[] = Array.from<boolean>({ length: classified.length }).fill(false);
     type BatchWorkEntry =
       | {
           readonly kind: "request";
@@ -860,6 +859,7 @@ function createStdioDispatcher(
       | { readonly kind: "notification"; readonly raw: unknown };
     const executable: BatchWorkEntry[] = [];
     const batchOwnedKeys: string[] = [];
+    const cancelledInBatch = new Set<string>();
 
     for (const [index, entry] of classified.entries()) {
       if (entry.kind === "none") {
@@ -874,7 +874,7 @@ function createStdioDispatcher(
       if (entry.kind === "invalid") {
         if (entry.id !== null) {
           const key = JSON.stringify(entry.id);
-          if (activeIds.has(key)) {
+          if (activeIds.has(key) || cancelledInBatch.has(key)) {
             responses[index] = jsonRpcError(null, entry.code, entry.message);
           } else {
             activeIds.add(key);
@@ -888,12 +888,16 @@ function createStdioDispatcher(
         continue;
       }
       const key = JSON.stringify(entry.id);
-      if (activeIds.has(key)) {
+      if (activeIds.has(key) || cancelledInBatch.has(key)) {
         responses[index] = jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id");
+      } else if (preCancelledKeys?.has(key) === true) {
+        cancelledInBatch.add(key);
+        responses[index] = undefined;
       } else {
         activeIds.add(key);
         batchOwnedKeys.push(key);
         slotFallbackIds[index] = entry.id;
+        slotIsInitialize[index] = entry.method === "initialize";
         executable.push({ kind: "request", index, id: entry.id, method: entry.method, key, raw: entry.raw });
       }
     }
@@ -924,23 +928,49 @@ function createStdioDispatcher(
     }
 
     let remaining = executable.length;
+    const initSettlers: Array<() => void> = [];
+    const settleBatchInits = (): void => {
+      for (const done of initSettlers.splice(0, initSettlers.length)) {
+        done();
+      }
+    };
     const finishBatchSlot = async (): Promise<void> => {
       remaining -= 1;
       if (remaining > 0) return;
       const answeredEntries: Array<{
         readonly response: Record<string, unknown>;
         readonly fallbackId: JsonRpcId | null;
+        readonly isInitialize: boolean;
       }> = [];
       for (let i = 0; i < responses.length; i += 1) {
         const itemResponse = responses[i];
         if (itemResponse !== undefined) {
-          answeredEntries.push({ response: itemResponse, fallbackId: slotFallbackIds[i] ?? null });
+          answeredEntries.push({
+            response: itemResponse,
+            fallbackId: slotFallbackIds[i] ?? null,
+            isInitialize: slotIsInitialize[i] === true,
+          });
         }
       }
       if (answeredEntries.length > 0) {
-        await output.enqueueWrite(() => serializeBatchFrame(answeredEntries), batchOwnedKeys);
+        try {
+          await output.enqueueWrite(() => {
+            const parts = answeredEntries.map((entry) => {
+              const wire = encodeJsonRpcReply(entry.response, entry.fallbackId);
+              if (entry.isInitialize && entry.fallbackId !== null) {
+                recordNegotiatedFromWire(entry.fallbackId, wire);
+              }
+              return wire;
+            });
+            settleBatchInits();
+            return `[${parts.join(",")}]\n`;
+          }, batchOwnedKeys);
+        } finally {
+          settleBatchInits();
+        }
       } else {
         releaseIds(batchOwnedKeys);
+        settleBatchInits();
       }
     };
 
@@ -956,6 +986,9 @@ function createStdioDispatcher(
         });
       } else {
         const tracked = trackReserved(entry.raw, entry.id, entry.key, entry.method === "initialize");
+        if (tracked.onSettled !== undefined) {
+          initSettlers.push(tracked.onSettled);
+        }
         queue.push({
           kind: "request",
           item: tracked,
@@ -982,12 +1015,15 @@ function createStdioDispatcher(
       return;
     }
     pendingDeferred += 1;
+    const deferredRecord = { cancelledKeys: new Set<string>() };
+    deferredBatches.add(deferredRecord);
     const waitForInits = Promise.all(pendingInits);
     deferredBatchChain = deferredBatchChain
       .then(() => waitForInits)
       .then(() => {
+        deferredBatches.delete(deferredRecord);
         try {
-          dispatchBatchArray(message);
+          dispatchBatchArray(message, deferredRecord.cancelledKeys);
         } finally {
           pendingDeferred -= 1;
           checkDrain();
@@ -1047,9 +1083,21 @@ function createStdioDispatcher(
           item: tracked,
           settle: async (response) => {
             if (response !== undefined) {
-              await output.enqueueWrite(() => serializeSingleFrame(tracked.id, response), [tracked.key]);
+              try {
+                await output.enqueueWrite(() => {
+                  const wire = encodeJsonRpcReply(response, tracked.id);
+                  if (tracked.isInitialize) {
+                    recordNegotiatedFromWire(tracked.id, wire);
+                    tracked.onSettled?.();
+                  }
+                  return `${wire}\n`;
+                }, [tracked.key]);
+              } finally {
+                tracked.onSettled?.();
+              }
             } else {
               activeIds.delete(tracked.key);
+              tracked.onSettled?.();
             }
           },
         });
@@ -1099,6 +1147,7 @@ function createStdioDispatcher(
       }
       controllers.clear();
       notificationControllers.clear();
+      deferredBatches.clear();
       activeIds.clear();
       const drain = onDrainComplete;
       onDrainComplete = undefined;
@@ -1335,7 +1384,13 @@ export async function serveSmsMcpStdio(server: SmsMcpServer, options: SmsMcpStdi
     onFatalWake = undefined;
     wake?.();
   };
-  output = createStdioOutputQueue(options.write, maxPendingWrites, transportState, dispatcher.releaseIds, failTransport);
+  output = createStdioOutputQueue(
+    (frame) => options.write(frame),
+    maxPendingWrites,
+    transportState,
+    dispatcher.releaseIds,
+    failTransport,
+  );
   const framer = createStdioLineFramer(maxBytes, output, dispatcher.acceptLine, transportState);
 
   const iterator = options.input[Symbol.asyncIterator]();

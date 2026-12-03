@@ -10,6 +10,7 @@ import {
   PolicyRejectedError,
   ProviderRejectedError,
   SendAbortedError,
+  SmsError,
   type SmsAdapter,
   type SmsSendInput,
 } from "../../src/index.js";
@@ -362,6 +363,17 @@ describe("sms.sendMany", () => {
       },
     });
     await expect(sms.sendMany([first], badConcurrencyOptions)).rejects.toBeInstanceOf(ConfigurationError);
+
+    // Base SmsError with code "configuration" and retrySafe: false thrown by a getter still surfaces ConfigurationError.
+    const baseSmsErrOptions = Object.defineProperty({}, "concurrency", {
+      enumerable: true,
+      get() {
+        throw new SmsError("user callback", { code: "configuration", retrySafe: false });
+      },
+    });
+    const baseErr = await sms.sendMany([first], baseSmsErrOptions).catch((err: unknown) => err);
+    expect(baseErr).toBeInstanceOf(ConfigurationError);
+    expect(baseErr instanceof ConfigurationError && baseErr.retrySafe).toBe(true);
 
     // Pre-aborted batch returns one SendAbortedError per item without invoking any input getters.
     const preAborted = new AbortController();
