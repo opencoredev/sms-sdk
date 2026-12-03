@@ -27,7 +27,15 @@ export type SmsMcpHttpOptions = {
   readonly allowedOrigins?: readonly string[];
   /** Largest accepted request body in bytes. Default 1 MiB. */
   readonly maxBodyBytes?: number;
+  /**
+   * Maximum legacy JSON-RPC batch items handled concurrently, from 1 to 100.
+   * Default 16. Batch replies always preserve input order.
+   */
+  readonly maxBatchConcurrency?: number;
 };
+
+const DEFAULT_HTTP_BATCH_CONCURRENCY = 16;
+const MAX_HTTP_BATCH_CONCURRENCY = 100;
 
 type EncodableEntry = {
   readonly response: unknown;
@@ -317,6 +325,15 @@ export function createSmsMcpHttpHandler(
     min: 1,
     name: "maxBodyBytes",
   });
+  const maxBatchConcurrency = requireIntegerOption({
+    value: options.maxBatchConcurrency,
+    fallback: DEFAULT_HTTP_BATCH_CONCURRENCY,
+    min: 1,
+    name: "maxBatchConcurrency",
+  });
+  if (maxBatchConcurrency > MAX_HTTP_BATCH_CONCURRENCY) {
+    throw new ConfigurationError(`maxBatchConcurrency must be at most ${MAX_HTTP_BATCH_CONCURRENCY}.`);
+  }
   const allowedOrigins = new Set(options.allowedOrigins ?? []);
 
   return async (request: Request): Promise<Response> => {
@@ -401,28 +418,27 @@ export function createSmsMcpHttpHandler(
       );
     }
 
-    const dispatchSingle = async (
-      item: unknown,
-      seenIds?: Set<string>,
-    ): Promise<EncodableEntry | undefined> => {
+    type PlannedItem =
+      | { readonly kind: "done"; readonly entry: EncodableEntry | undefined }
+      | { readonly kind: "notification"; readonly item: unknown }
+      | { readonly kind: "request"; readonly item: unknown; readonly id: JsonRpcId };
+
+    const planSingle = (item: unknown, seenIds?: Set<string>): PlannedItem => {
       if (Array.isArray(item)) {
         return {
-          response: jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request"),
-          fallbackId: null,
+          kind: "done",
+          entry: {
+            response: jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request"),
+            fallbackId: null,
+          },
         };
       }
       const envelope = classifyJsonRpcEnvelope(item);
       switch (envelope.kind) {
-        case "notification": {
-          try {
-            await server.handle(item, { signal: request.signal });
-          } catch {
-            // Notifications never produce a JSON-RPC reply even when a custom handler throws.
-          }
-          return undefined;
-        }
+        case "notification":
+          return { kind: "notification", item };
         case "response":
-          return undefined;
+          return { kind: "done", entry: undefined };
         case "invalid": {
           let replyId: JsonRpcId | null = envelope.id;
           if (replyId !== null && seenIds !== undefined) {
@@ -434,8 +450,11 @@ export function createSmsMcpHttpHandler(
             }
           }
           return {
-            response: jsonRpcError(replyId, envelope.code, envelope.message),
-            fallbackId: replyId,
+            kind: "done",
+            entry: {
+              response: jsonRpcError(replyId, envelope.code, envelope.message),
+              fallbackId: replyId,
+            },
           };
         }
         case "request": {
@@ -443,30 +462,55 @@ export function createSmsMcpHttpHandler(
             const key = JSON.stringify(envelope.id);
             if (seenIds.has(key)) {
               return {
-                response: jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id"),
-                fallbackId: null,
+                kind: "done",
+                entry: {
+                  response: jsonRpcError(null, JSON_RPC_ERROR_CODES.invalidRequest, "Duplicate request id"),
+                  fallbackId: null,
+                },
               };
             }
             seenIds.add(key);
           }
+          return { kind: "request", item, id: envelope.id };
+        }
+        default: {
+          const _exhaustive: never = envelope;
+          return _exhaustive;
+        }
+      }
+    };
+
+    const executePlanned = async (planned: PlannedItem): Promise<EncodableEntry | undefined> => {
+      switch (planned.kind) {
+        case "done":
+          return planned.entry;
+        case "notification": {
           try {
-            const reply = await server.handle(item, { signal: request.signal });
+            await server.handle(planned.item, { signal: request.signal });
+          } catch {
+            // Notifications never produce a JSON-RPC reply even when a custom handler throws.
+          }
+          return undefined;
+        }
+        case "request": {
+          try {
+            const reply = await server.handle(planned.item, { signal: request.signal });
             if (!isRecord(reply)) {
               return {
-                response: jsonRpcError(envelope.id, JSON_RPC_ERROR_CODES.internalError, "Internal error"),
-                fallbackId: envelope.id,
+                response: jsonRpcError(planned.id, JSON_RPC_ERROR_CODES.internalError, "Internal error"),
+                fallbackId: planned.id,
               };
             }
-            return { response: reply, fallbackId: envelope.id };
+            return { response: reply, fallbackId: planned.id };
           } catch {
             return {
-              response: jsonRpcError(envelope.id, JSON_RPC_ERROR_CODES.internalError, "Internal error"),
-              fallbackId: envelope.id,
+              response: jsonRpcError(planned.id, JSON_RPC_ERROR_CODES.internalError, "Internal error"),
+              fallbackId: planned.id,
             };
           }
         }
         default: {
-          const _exhaustive: never = envelope;
+          const _exhaustive: never = planned;
           return _exhaustive;
         }
       }
@@ -481,7 +525,31 @@ export function createSmsMcpHttpHandler(
         return format === "sse" ? sseEntriesResponse([entry]) : jsonEntriesResponse(200, [entry], false);
       }
       const seenIds = new Set<string>();
-      const settled = await Promise.all(message.map((item) => dispatchSingle(item, seenIds)));
+      const settled: (EncodableEntry | undefined)[] = Array.from({ length: message.length });
+      const work: Array<{ readonly index: number; readonly planned: PlannedItem }> = [];
+      for (let index = 0; index < message.length; index += 1) {
+        const planned = planSingle(message[index], seenIds);
+        if (planned.kind === "done") {
+          settled[index] = planned.entry;
+        } else {
+          work.push({ index, planned });
+        }
+      }
+      if (work.length > 0) {
+        let cursor = 0;
+        const workerCount = Math.min(maxBatchConcurrency, work.length);
+        const worker = async (): Promise<void> => {
+          for (;;) {
+            const task = work[cursor];
+            if (task === undefined) {
+              return;
+            }
+            cursor += 1;
+            settled[task.index] = await executePlanned(task.planned);
+          }
+        };
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      }
       const answered = settled.filter((entry): entry is EncodableEntry => entry !== undefined);
       if (answered.length === 0) {
         return new Response(null, { status: 202 });
@@ -489,7 +557,7 @@ export function createSmsMcpHttpHandler(
       return format === "sse" ? sseEntriesResponse(answered) : jsonEntriesResponse(200, answered, true);
     }
 
-    const entry = await dispatchSingle(message);
+    const entry = await executePlanned(planSingle(message));
     if (entry === undefined) {
       return new Response(null, { status: 202 });
     }

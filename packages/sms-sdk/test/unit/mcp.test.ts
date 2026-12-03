@@ -3,9 +3,11 @@ import { ConfigurationError, createSmsClient } from "../../src/index.js";
 import {
   createSmsMcpHttpHandler,
   createSmsMcpServer,
+  createStdioLineWriter,
   JSON_RPC_ERROR_CODES,
   serveSmsMcpStdio,
   SUPPORTED_MCP_PROTOCOL_VERSIONS,
+  type StdioWritableStream,
 } from "../../src/mcp/index.js";
 import { memory, unknownOutcome } from "../../src/testing/index.js";
 
@@ -1651,5 +1653,166 @@ describe("MCP round-2 hardening regressions", () => {
       ),
     ).rejects.toBe(writeErr);
     expect(notifCalled).toBe(false);
+  });
+
+  test("rejects non-boolean confirmSend on sms_send with JSON-RPC invalid params (-32602)", async () => {
+    const adapter = memory();
+    const sms = createSmsClient({ adapters: [adapter] });
+    const server = createSmsMcpServer(sms, { allowLiveSend: true });
+
+    const reply = await server.handle({
+      jsonrpc: "2.0",
+      id: 77,
+      method: "tools/call",
+      params: {
+        name: "sms_send",
+        arguments: { to: "+14155550123", body: "hi", confirmSend: "true" },
+      },
+    });
+    expect(reply).toEqual({
+      jsonrpc: "2.0",
+      id: 77,
+      error: { code: JSON_RPC_ERROR_CODES.invalidParams, message: "confirmSend must be a boolean" },
+    });
+    expect(adapter.sent).toHaveLength(0);
+  });
+
+  test("bounds legacy HTTP batch concurrency while preserving reply order", async () => {
+    const sms = createSmsClient({ adapters: [memory()] });
+    const realServer = createSmsMcpServer(sms);
+    expect(() =>
+      createSmsMcpHttpHandler(realServer, { authorize: () => true, maxBatchConcurrency: 0 }),
+    ).toThrow(ConfigurationError);
+    expect(() =>
+      createSmsMcpHttpHandler(realServer, { authorize: () => true, maxBatchConcurrency: 101 }),
+    ).toThrow(ConfigurationError);
+
+    let active = 0;
+    let maxActive = 0;
+    const handler = createSmsMcpHttpHandler(
+      {
+        async handle(message) {
+          const req = message as { id: number };
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          try {
+            // Make earlier items resolve slightly slower to prove output stays in input order.
+            await new Promise((resolve) => setTimeout(resolve, (20 - req.id) % 5));
+            return { jsonrpc: "2.0", id: req.id, result: { echoed: req.id } };
+          } finally {
+            active -= 1;
+          }
+        },
+      },
+      { authorize: () => true, maxBatchConcurrency: 4 },
+    );
+
+    const batch = Array.from({ length: 20 }, (_, i) => ({ jsonrpc: "2.0", id: i + 1, method: "ping" }));
+    const response = await handler(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "mcp-protocol-version": "2025-03-26",
+        },
+        body: JSON.stringify(batch),
+      }),
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Array<{ id: number; result: { echoed: number } }>;
+    expect(body.map((entry) => entry.id)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+    expect(body.map((entry) => entry.result.echoed)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThanOrEqual(4);
+  });
+
+  test("createStdioLineWriter handles backpressure drain, stream errors, and dispose cleanup", async () => {
+    expect(() => createStdioLineWriter(null as unknown as StdioWritableStream)).toThrow(ConfigurationError);
+
+    const errorListeners = new Set<(error: Error) => void>();
+    const drainListeners = new Set<() => void>();
+    const written: string[] = [];
+    let nextOk = true;
+    let deferCallback: ((error?: Error | null) => void) | undefined;
+
+    const fakeStream: StdioWritableStream = {
+      write(chunk, cb) {
+        written.push(chunk);
+        if (!nextOk) {
+          deferCallback = cb;
+          return false;
+        }
+        cb?.(null);
+        return true;
+      },
+      on(_event, listener) {
+        errorListeners.add(listener);
+      },
+      once(_event, listener) {
+        drainListeners.add(listener);
+      },
+      off(event, listener) {
+        if (event === "drain") {
+          drainListeners.delete(listener as () => void);
+        } else {
+          errorListeners.delete(listener as (error: Error) => void);
+        }
+      },
+    };
+
+    const observedErrors: Error[] = [];
+    const writer = createStdioLineWriter(fakeStream, {
+      onError: (err) => {
+        observedErrors.push(err);
+      },
+    });
+    expect(errorListeners.size).toBe(1);
+
+    // Immediate write settles cleanly.
+    await writer("line-1\n");
+    expect(written).toEqual(["line-1\n"]);
+
+    // Backpressured write waits for both callback and drain.
+    nextOk = false;
+    let settled = false;
+    const second = writer("line-2\n").then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(drainListeners.size).toBe(1);
+
+    deferCallback?.(null);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    for (const listener of drainListeners) {
+      drainListeners.delete(listener);
+      listener();
+    }
+    await second;
+    expect(settled).toBe(true);
+    expect(drainListeners.size).toBe(0);
+
+    // Stream error rejects in-flight and subsequent writes and invokes onError once.
+    const third = writer("line-3\n");
+    const epipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+    for (const listener of errorListeners) {
+      listener(epipe);
+    }
+    await expect(third).rejects.toBe(epipe);
+    await expect(writer("line-4\n")).rejects.toBe(epipe);
+    expect(writer.error()).toBe(epipe);
+    expect(observedErrors).toEqual([epipe]);
+
+    writer.dispose();
+    expect(errorListeners.size).toBe(0);
+
+    // Disposing a healthy writer detaches its listener and rejects future writes.
+    const writer2 = createStdioLineWriter(fakeStream);
+    expect(errorListeners.size).toBe(1);
+    writer2.dispose();
+    expect(errorListeners.size).toBe(0);
+    await expect(writer2("after-dispose\n")).rejects.toThrow("disposed");
   });
 });

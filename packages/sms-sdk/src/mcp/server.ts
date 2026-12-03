@@ -677,15 +677,7 @@ export function createSmsMcpServer(
       case "sms_send": {
         const confirmSend = ownProperty(args, "confirmSend");
         if (confirmSend !== undefined && typeof confirmSend !== "boolean") {
-          return {
-            kind: "ok",
-            outcome: {
-              ok: false,
-              dryRun: true,
-              liveSendEnabled: allowLiveSend,
-              error: { code: "invalid_message", message: "confirmSend must be a boolean.", retrySafe: true },
-            },
-          };
+          return { kind: "invalid_params", message: "confirmSend must be a boolean" };
         }
         const parsed = parseMessageArgs(args);
         if (!parsed.ok) {
@@ -857,7 +849,7 @@ export function createSmsMcpServer(
 
       const batch = message as readonly unknown[];
       const seenIds = new Set<string>();
-      const tasks: Promise<Record<string, unknown> | undefined>[] = new Array(length);
+      const tasks: Promise<Record<string, unknown> | undefined>[] = Array.from({ length });
       for (let index = 0; index < length; index += 1) {
         let envelope: JsonRpcEnvelope;
         try {

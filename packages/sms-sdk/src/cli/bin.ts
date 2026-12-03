@@ -1,18 +1,13 @@
 #!/usr/bin/env node
+import { createStdioLineWriter } from "../mcp/stdio.js";
 import { runCli } from "./index.js";
 
 let stdoutError: Error | undefined;
-let activeWriteReject: ((error: Error) => void) | undefined;
 let cliFinished = false;
 let reportedStdoutError = false;
 
 function recordStdoutError(error: Error): void {
   stdoutError ??= error;
-  const reject = activeWriteReject;
-  activeWriteReject = undefined;
-  if (reject !== undefined) {
-    reject(error);
-  }
   if (!process.stdin.destroyed) {
     process.stdin.destroy();
   }
@@ -25,69 +20,11 @@ function recordStdoutError(error: Error): void {
   }
 }
 
-// Keep a stream-level listener active across the entire session because Node
-// invokes write(chunk, cb) before emitting the stream's "error" event.
-process.stdout.on("error", recordStdoutError);
-
-function writeWithBackpressure(chunk: string): Promise<void> {
-  if (stdoutError !== undefined) {
-    return Promise.reject(stdoutError);
-  }
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let writeDone = false;
-    let needDrain = false;
-    let drained = false;
-    let checkingBackpressure = true;
-
-    const cleanup = (): void => {
-      process.stdout.off("drain", onDrain);
-      if (activeWriteReject === onStreamError) {
-        activeWriteReject = undefined;
-      }
-    };
-    const finish = (error?: Error | null): void => {
-      if (settled) {
-        return;
-      }
-      if (error) {
-        settled = true;
-        cleanup();
-        reject(error);
-        return;
-      }
-      if (writeDone && (!needDrain || drained)) {
-        settled = true;
-        cleanup();
-        resolve();
-      }
-    };
-    const onStreamError = (error: Error): void => {
-      finish(error);
-    };
-    const onDrain = (): void => {
-      drained = true;
-      finish();
-    };
-
-    activeWriteReject = onStreamError;
-    const ok = process.stdout.write(chunk, (error) => {
-      writeDone = true;
-      if (error) {
-        recordStdoutError(error);
-        finish(error);
-      } else if (!checkingBackpressure) {
-        finish();
-      }
-    });
-    checkingBackpressure = false;
-    if (!ok) {
-      needDrain = true;
-      process.stdout.once("drain", onDrain);
-    }
-    finish();
-  });
-}
+// Keep the stream-level listener active across the entire process lifetime
+// because Node can emit stdout "error" events after write(chunk, cb) returns.
+const writeWithBackpressure = createStdioLineWriter(process.stdout, {
+  onError: recordStdoutError,
+});
 
 try {
   const exitCode = await runCli({

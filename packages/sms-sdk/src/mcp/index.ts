@@ -23,6 +23,13 @@ export {
   type SmsMcpServerOptions,
 } from "./server.js";
 
-export { serveSmsMcpStdio, type SmsMcpStdioOptions } from "./stdio.js";
+export {
+  createStdioLineWriter,
+  serveSmsMcpStdio,
+  type SmsMcpStdioOptions,
+  type StdioLineWriter,
+  type StdioLineWriterOptions,
+  type StdioWritableStream,
+} from "./stdio.js";
 
 export { createSmsMcpHttpHandler, type SmsMcpHttpOptions } from "./http.js";

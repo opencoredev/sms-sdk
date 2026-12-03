@@ -33,6 +33,7 @@ describe("public exports", () => {
     expect(typeof testing.memory).toBe("function");
     expect(typeof testing.runSmsAdapterContract).toBe("function");
     expect(typeof mcp.createSmsMcpServer).toBe("function");
+    expect(typeof mcp.createStdioLineWriter).toBe("function");
     expect(typeof mcp.serveSmsMcpStdio).toBe("function");
     expect(typeof mcp.createSmsMcpHttpHandler).toBe("function");
   });
