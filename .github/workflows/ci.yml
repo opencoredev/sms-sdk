@@ -47,3 +47,5 @@ jobs:
       - run: bun run build
       - run: bun run --cwd apps/docs check:snippets
       - run: bun run --cwd apps/docs check
+      - run: bun run --cwd apps/docs validate
+      - run: bun run --cwd apps/docs audit

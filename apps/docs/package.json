@@ -7,13 +7,15 @@
     "dev": "blume dev",
     "build": "blume build",
     "preview": "blume preview",
-    "check": "blume check",
+    "check": "blume check --strict",
+    "validate": "blume validate --strict",
+    "audit": "blume audit",
     "doctor": "blume doctor",
     "test": "bun test",
     "check:snippets": "bun scripts/check-snippets.ts"
   },
   "dependencies": {
-    "blume": "2.2.6"
+    "blume": "2.2.7"
   },
   "devDependencies": {
     "@types/bun": "^1.4.4",
