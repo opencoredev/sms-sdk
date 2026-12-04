@@ -5,7 +5,7 @@ date: 2026-10-30
 description: "Falling back to a second SMS provider on any error sends duplicate texts. Which errors are safe to fall back on, why timeouts and 5xx aren't, and how to build it in TypeScript."
 ---
 
-To send SMS from TypeScript with provider fallback and no duplicate texts, fall back only when the first provider proves it refused the message for a reason tied to that account, stop on timeouts, network errors, and 5xx responses, and give every message an idempotency key. [SMS SDK](/getting-started/installation) (`npm install @opencoredev/sms-sdk`, MIT-licensed) does this with `fallback: "on-known-rejection"` across Twilio, Telnyx, Plivo, Vonage, Bandwidth, and Sinch, using your own provider accounts.
+To send SMS from TypeScript with provider fallback and no duplicate texts, fall back only when the first provider proves it refused the message for a reason tied to that account, stop on timeouts, network errors, and 5xx responses, and reuse one idempotency key per message with a shared idempotency store. [SMS SDK](/getting-started/installation) (`npm install @opencoredev/sms-sdk`, MIT-licensed) does this with `fallback: "on-known-rejection"` across Twilio, Telnyx, Plivo, Vonage, Bandwidth, and Sinch, using your own provider accounts.
 
 _Updated 2026-12-04: checked against SMS SDK 0.1.1 on npm._
 
@@ -26,7 +26,7 @@ Fall back to a second provider only when the first one **proved it refused the m
 | Refused because of the recipient or the content: invalid number, opted out, blocked content | No | No. A second provider would refuse it too, or must not be used to get around it. |
 | Timeout, network error, 5xx, a 429 without the provider's rate-limit code, or a 2xx without a message ID | Unknown | No. Record it and check with the provider. |
 
-Then give every message an idempotency key, so a retried job or a double click can't start a second send either.
+Then give every message an idempotency key and configure a shared idempotency store, so a retried job or a double click can't start a second send either. The key alone does nothing without the store.
 
 ## Why a timeout isn't a failure
 
@@ -38,7 +38,7 @@ Here is how the `try`/`catch` version goes wrong:
 4. Your `catch` block calls provider B, which sends the same text.
 5. The customer gets two copies of the one-time code. If the codes differ, one of them is now wrong.
 
-Nothing in step 3 tells you the message wasn't sent. A 5xx is the provider saying something went wrong on its side, which can happen after the message exists. A 429 is a rate limit only when the body carries the provider's own rate-limit error, such as Twilio's 20429; a bare 429 from a proxy or CDN says nothing about your message.
+Nothing in step 3 tells you the message wasn't sent. A 5xx is the provider saying something went wrong on its side, which can happen after the message exists. A 429 is a rate limit only when the response carries the provider's own signal, such as Twilio's 20429 error code, or for Plivo, which documents no error codes, a 429 with Plivo's `api_id`. A bare 429 from a proxy or CDN says nothing about your message.
 
 The safe response to an unknown outcome is to stop, record it, and look the message up with the provider before doing anything else.
 
@@ -146,7 +146,7 @@ When a send ends unknown:
 
 1. Look the message up with the provider: its console, its message list API, or a status webhook for that number around that time.
 2. If the provider has it, stop. It went out.
-3. If it doesn't, clear the idempotency key and send again.
+3. Clear the idempotency key and send again only once the provider confirms it never accepted the message. A missing record can be a lag, so don't treat "not found yet" as "not sent".
 
 Count unknown outcomes per provider. A rising count points to a timeout set too short or trouble at the provider.
 
@@ -157,7 +157,7 @@ A second provider is a second account, and SMS rules apply per account:
 - **Register senders on both.** A 10DLC campaign or a toll-free verification on Twilio doesn't cover a Telnyx number. A message sent from an unregistered US number can be accepted and then blocked by the carrier. See [Registration and consent](/providers/registration-and-consent).
 - **Keep one opt-out list.** Twilio records a STOP sent to your Twilio number, and Telnyx never sees it. Keep your own suppression list and check it before every send, so fallback can't reach someone who opted out. See [STOP, HELP, and opt-outs](/receiving/opt-outs).
 - **Receive webhooks from both.** Status updates and replies come from whichever provider sent the message, and each provider authenticates them its own way. See [Webhooks](/receiving/webhooks) and [Webhook security](/receiving/webhook-security).
-- **Give each provider a sender it is allowed to use.** That sender is not always a phone number: depending on the provider and the destination country it can be a long code, a toll-free number, a short code, an alphanumeric sender ID, or a number pool such as a Twilio Messaging Service. Each adapter sends from the `from` you configured on it, so leave `from` off the message unless every provider can send from that exact sender. See [Sender types](/providers/overview#sender-types).
+- **Give each provider a sender it is allowed to use.** That sender is not always a phone number: depending on the provider and the destination country it can be a long code, a toll-free number, a short code, an alphanumeric sender ID, or a number pool such as a Twilio Messaging Service. Each adapter's `from` is its default sender, and a `from` on the message overrides it for every adapter in the chain, so leave `from` off the message unless every provider can send from that exact sender. See [Sender types](/providers/overview#sender-types).
 
 ## FAQ
 
@@ -175,7 +175,7 @@ No. It raises the chance that some provider accepts it. Accepted still isn't del
 
 ### Does each fallback provider need its own phone number?
 
-Each provider account needs a sender it is allowed to use, but that sender is not always a phone number. It can be a long code, a toll-free number, a short code, an alphanumeric sender ID where the destination country allows one, or a Twilio Messaging Service. Registrations stay with the account: a 10DLC campaign on Twilio doesn't cover a Telnyx number.
+No. Each provider account needs a sender it is allowed to use, and that can be an alphanumeric sender ID or a Twilio Messaging Service instead of a number. See which sender types each adapter supports in [Sender types](/providers/overview#sender-types).
 
 ### Can I test fallback without sending texts?
 
