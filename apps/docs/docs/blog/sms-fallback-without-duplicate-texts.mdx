@@ -5,6 +5,10 @@ date: 2026-10-30
 description: "Falling back to a second SMS provider on any error sends duplicate texts. Which errors are safe to fall back on, why timeouts and 5xx aren't, and how to build it in TypeScript."
 ---
 
+To send SMS from TypeScript with provider fallback and no duplicate texts, fall back only when the first provider proves it refused the message for a reason tied to that account, stop on timeouts, network errors, and 5xx responses, and give every message an idempotency key. [SMS SDK](/getting-started/installation) (`npm install @opencoredev/sms-sdk`, MIT-licensed) does this with `fallback: "on-known-rejection"` across Twilio, Telnyx, Plivo, Vonage, Bandwidth, and Sinch, using your own provider accounts.
+
+_Updated 2026-12-04: checked against SMS SDK 0.1.1 on npm._
+
 The usual advice for SMS fallback is to wrap the send in `try`/`catch` and call a backup provider when anything goes wrong. Ask an AI assistant how to add fallback from Twilio to another provider and you'll likely get exactly that, with timeouts and 5xx errors listed as reasons to switch.
 
 That code texts people twice. A timeout doesn't mean the first provider failed. It means you don't know what happened, and the provider may already have the message.
@@ -114,7 +118,7 @@ try {
   const result = await sms.send({
     to: "+14155550123",
     body: "Your code is 482913",
-    idempotencyKey: "login:user_42:482913",
+    idempotencyKey: "login:chl_42", // one key per login challenge, not per attempt
   });
   console.log(result.provider, result.attemptedProviders); // "telnyx" ["twilio", "telnyx"] if Twilio refused
 } catch (error) {
@@ -132,7 +136,7 @@ Twilio sends first. Telnyx is tried only after Twilio refuses for an account rea
 
 Fallback isn't the only way to text twice. Your job queue retries a job that crashed after the send. A user double-clicks "resend code". A serverless function runs twice.
 
-An idempotency key names the message, not the attempt: `login:user_42:482913`, `order:123:shipped`. Build it from your own IDs rather than the phone number, because keys show up in logs and hook events. With a store configured, a second send with the same key returns the first result instead of sending again, for as long as the store keeps it: 24 hours by default (`idempotency.ttlSec`). Set that longer than your job queue's longest retry window, or a late retry sends again. When the first send's outcome was unknown, every later send with that key throws `HandoffUnknownError` until someone checks with the provider and clears the key. That is the property you want: the uncertain case blocks resends instead of guessing.
+An idempotency key names the message, not the attempt: `login:chl_42` for one login challenge, `order:123:shipped`. Build it from your own IDs rather than the phone number or the code itself, because keys show up in logs and hook events. With a store configured, a second send with the same key returns the first result instead of sending again, for as long as the store keeps it: 24 hours by default (`idempotency.ttlSec`). Set that longer than your job queue's longest retry window, or a late retry sends again. When the first send's outcome was unknown, every later send with that key throws `HandoffUnknownError` until someone checks with the provider and clears the key. That is the property you want: the uncertain case blocks resends instead of guessing.
 
 The in-memory store forgets everything on restart and isn't shared between servers, so production needs a shared one, such as the [Postgres store](/advanced/multiple-instances#a-postgres-store). Even with keys, no client can promise exactly-once delivery: if a process crashes after the provider received the request, nobody knows whether it went out until you check. See [Prevent duplicate sends](/sending/idempotency).
 
@@ -153,7 +157,7 @@ A second provider is a second account, and SMS rules apply per account:
 - **Register senders on both.** A 10DLC campaign or a toll-free verification on Twilio doesn't cover a Telnyx number. A message sent from an unregistered US number can be accepted and then blocked by the carrier. See [Registration and consent](/providers/registration-and-consent).
 - **Keep one opt-out list.** Twilio records a STOP sent to your Twilio number, and Telnyx never sees it. Keep your own suppression list and check it before every send, so fallback can't reach someone who opted out. See [STOP, HELP, and opt-outs](/receiving/opt-outs).
 - **Receive webhooks from both.** Status updates and replies come from whichever provider sent the message, and each provider authenticates them its own way. See [Webhooks](/receiving/webhooks) and [Webhook security](/receiving/webhook-security).
-- **Give each provider its own sender.** Each adapter sends from its own number, so leave `from` off the message unless every provider can send from that exact number.
+- **Give each provider a sender it is allowed to use.** That sender is not always a phone number: depending on the provider and the destination country it can be a long code, a toll-free number, a short code, an alphanumeric sender ID, or a number pool such as a Twilio Messaging Service. Each adapter sends from the `from` you configured on it, so leave `from` off the message unless every provider can send from that exact sender. See [Sender types](/providers/overview#sender-types).
 
 ## FAQ
 
@@ -168,6 +172,10 @@ That's a separate decision from fallback, because the first provider took the me
 ### Does fallback guarantee the message arrives?
 
 No. It raises the chance that some provider accepts it. Accepted still isn't delivered: delivery is reported later, by webhook, and can fail for reasons no provider controls.
+
+### Does each fallback provider need its own phone number?
+
+Each provider account needs a sender it is allowed to use, but that sender is not always a phone number. It can be a long code, a toll-free number, a short code, an alphanumeric sender ID where the destination country allows one, or a Twilio Messaging Service. Registrations stay with the account: a 10DLC campaign on Twilio doesn't cover a Telnyx number.
 
 ### Can I test fallback without sending texts?
 

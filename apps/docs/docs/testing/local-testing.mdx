@@ -11,9 +11,10 @@ To test code that sends SMS without sending real texts, replace the provider at 
 | --- | --- | --- |
 | Your app code: what it sends, to whom, and how it handles rejections, timeouts, and fallback | The provider adapter | `memory()`, a fake adapter that records every send and returns the outcomes you script |
 | A provider adapter: the HTTP request it builds and how it reads the response | `fetch` | `mockFetch()`, which records each request and returns canned provider responses |
+| A login or OTP flow in an end-to-end browser test | The provider adapter in your test environment | `memory()`, plus a [test-only route](#test-a-login-code-end-to-end) that returns the last text sent to a number |
 | Your webhook route: signature checks, duplicates, opt-outs | The incoming request | `signedTwilioRequest()`, `signedTelnyxRequest()`, `signedPlivoRequest()`, or `signedVonageRequest()`, which sign test requests the way each provider does |
 
-All of them come from `@opencoredev/sms-sdk/testing`, make no network calls, and need no provider account. To try a real provider API without texting a real phone, Twilio has [test credentials and a Virtual Phone](#test-against-twilio-without-a-real-phone); use them for a final check, not in your test suite. Before the first live send, the [doctor CLI](#check-your-configuration-with-the-doctor) checks your configuration without sending anything.
+All of them come from `@opencoredev/sms-sdk/testing` (part of the [`@opencoredev/sms-sdk` package](/getting-started/installation)), make no network calls, and need no provider account. To try a real provider API without texting a real phone, Twilio has [test credentials and a Virtual Phone](#test-against-twilio-without-a-real-phone); use them for a final check, not in your test suite. Before the first live send, the [doctor CLI](#check-your-configuration-with-the-doctor) checks your configuration without sending anything.
 
 ## Use the memory adapter
 
@@ -90,6 +91,37 @@ test("falls back after a sender rejection", async () => {
   expect(result.attemptedProviders).toEqual(["primary", "backup"]);
 });
 ```
+
+## Test a login code end to end
+
+A browser test of a login flow (Playwright, Cypress) needs the code your app texted, but the test runs in a different process from your server, so it can't read `adapter.sent` directly. Build the client in one module, switch it to `memory()` in the test environment, and give the test a way to read the last text:
+
+```ts
+import { createSmsClient } from "@opencoredev/sms-sdk";
+import { memory } from "@opencoredev/sms-sdk/testing";
+import { twilio } from "@opencoredev/sms-sdk/twilio";
+
+// Set SMS_MODE=memory only in the environment your end-to-end tests run against.
+const testAdapter = process.env.SMS_MODE === "memory" ? memory() : undefined;
+
+export const sms = createSmsClient({
+  adapters: [
+    testAdapter ??
+      twilio({
+        accountSid: process.env.TWILIO_ACCOUNT_SID ?? "",
+        authToken: process.env.TWILIO_AUTH_TOKEN ?? "",
+        from: "+15550100001",
+      }),
+  ],
+});
+
+/** The last text sent to a number, or undefined outside memory mode. */
+export function lastTextTo(to: string): string | undefined {
+  return testAdapter?.sent.filter((entry) => entry.message.to === to).at(-1)?.message.body;
+}
+```
+
+Expose `lastTextTo()` through a route such as `GET /test/last-sms?to=...` that you register only when `SMS_MODE` is `memory`, and have the browser test fetch it after it submits the phone number. Nothing reaches a carrier, the test needs no phone, and production never has the route. The memory adapter lives in one server process, so run the test server as a single instance.
 
 ## Test a real adapter without the network
 
@@ -170,7 +202,7 @@ The tools above replace the provider. When you want Twilio itself to answer, it 
 | [Test credentials](/providers/twilio#test-with-twilios-test-credentials) | A separate Account SID and Auth Token. Twilio validates each request like a live one but sends nothing and doesn't charge. Magic numbers such as `+15005550004` return a set error (21610, opted out). | Only accounts that created them in Twilio's legacy console have them. No `MessagingServiceSid`, and no status callbacks. |
 | [Virtual Phone](https://www.twilio.com/docs/messaging/guides/guide-to-using-the-twilio-virtual-phone) | A simulated handset in the Twilio Console at +1 877 780 4236. Messages from your Twilio number to it need no A2P 10DLC registration or toll-free verification and never reach a carrier network. Its New Chat starts an inbound message to your number. | Each message is a real API request on your Twilio account, so keep it out of automated tests. |
 
-Both are Twilio-only. With the `twilio()` adapter they show how your code handles a real Twilio response; the [Twilio guide](/providers/twilio#test-with-twilios-test-credentials) has a runnable example with the magic numbers. Keep `memory()`, `mockFetch()`, and the signed request builders for everything you run on each commit.
+Both are Twilio-only. Other providers have nothing equivalent for SMS that SMS SDK can use: a [Plivo trial account](https://www.plivo.com/blog/send-sms-in-go/) sends only to numbers you verify as sandbox numbers in its console, and [Vonage's Messages API sandbox](https://developer.vonage.com/en/messages/concepts/messages-api-sandbox) covers WhatsApp, Viber, Facebook Messenger, and Instagram, not SMS (both checked 2026-12-04). With the `twilio()` adapter they show how your code handles a real Twilio response; the [Twilio guide](/providers/twilio#test-with-twilios-test-credentials) has a runnable example with the magic numbers. Keep `memory()`, `mockFetch()`, and the signed request builders for everything you run on each commit.
 
 ## Check your configuration with the doctor
 
@@ -185,6 +217,16 @@ It supports all six providers. See [CLI](/reference/doctor-cli) for every flag, 
 ## Keep live sends out of CI
 
 Build test clients on `memory()` or `mockFetch()`, never on real credentials, and keep provider credentials out of CI unless a job exists to send. The SMS SDK repository's own live test runs only with `LIVE_SMS_TESTS=true` and a recipient in `LIVE_SMS_ALLOWLIST`.
+
+## FAQ
+
+### Can I test SMS without a phone number?
+
+Yes. `memory()` records each send in your test process, and the [end-to-end pattern above](#test-a-login-code-end-to-end) hands the code to a browser test. You need a real phone only to check what a carrier does with the message, such as filtering or delivery delay.
+
+### Should my tests send real texts?
+
+Not on every commit. Run unit and end-to-end tests on `memory()` and `mockFetch()`, and keep a separate, manually triggered live check that sends only to numbers on an allowlist.
 
 ## Next steps
 
