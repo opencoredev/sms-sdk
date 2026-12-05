@@ -1,6 +1,8 @@
 ---
-title: "Prevent duplicate sends"
-description: "Use idempotency keys and a store so a retried job does not send the same SMS twice, and know what to do when the outcome is unknown."
+title: "Avoid sending the same SMS twice on retries and timeouts"
+description: "Stop duplicate SMS when a job retries or a provider request times out: one idempotency key per message, a shared store, and what to do when the outcome is unknown."
+sidebar:
+  label: "Prevent duplicate sends"
 ---
 
 A retried job should not text the customer twice. Give each message an `idempotencyKey` and give the client a store. A repeat send with the same key returns the first result instead of sending again.
@@ -10,6 +12,14 @@ A retried job should not text the customer twice. Give each message an `idempote
 :::warning[Exactly once is not possible]
 None of the supported providers deduplicates SMS sends, so no client can promise exactly-once delivery. If a process crashes or a request times out after the provider received it, nobody knows whether it went out. The SDK records that and refuses to resend, and you check with the provider by hand.
 :::
+
+The short version:
+
+1. Give every logical message one `idempotencyKey` that names the message, such as `order:123:shipped:v1`, and reuse it on every retry.
+2. Use a store that every server, worker, and function shares. `memoryIdempotencyStore()` only covers one process.
+3. Set `ttlSec` longer than your job queue's longest retry window.
+4. After a timeout, retry with the same key. Never send with a new key or switch to a second provider, because the first one may already have the message.
+5. When a send throws `HandoffUnknownError`, check with the provider before you clear the key.
 
 ## Add a key and a store
 
@@ -91,6 +101,20 @@ await store.delete("order:123:shipped:v1");
 ```
 
 The memory store has `delete`. A store you write needs some way for an operator to clear a key.
+
+## FAQ
+
+### Is it safe to retry an SMS send after a timeout?
+
+Only with the same `idempotencyKey`, the same message, and a store that still holds the first record. The retry then returns the first result, throws `HandoffUnknownError` without sending, or throws `IdempotencyInProgressError` while the first attempt is still running, in which case retry later. A retry with a new key, without a store, or after the record has expired can text the customer twice.
+
+### Does Twilio or Telnyx deduplicate repeated sends?
+
+No. None of the six supported providers deduplicates SMS sends, so the client has to remember what it sent.
+
+### Do batch sends use the same keys?
+
+Yes. `sms.sendMany()` sends each item through `send()`, so give each item its own key. With a store, a retried batch with the same keys and messages returns the stored result for items that were already accepted, and items with an unknown outcome come back with `ok: false` and a `HandoffUnknownError`. Without a store, or after a record expires, those items send again. `sendMany()` ships in 0.2.0; on 0.1.1, loop over `send()`. {/* unreleased: remove when sms-sdk#6 ships */}
 
 ## Next steps
 
