@@ -1,6 +1,6 @@
 ---
 title: "Installation"
-description: "Install @opencoredev/sms-sdk, check runtime requirements, and import only the adapters you use."
+description: "Install @opencoredev/sms-sdk from npm, check runtime requirements, see what a real send needs, and import only the adapters you use."
 ---
 
 Install one package. It has no runtime or peer dependencies.
@@ -8,6 +8,20 @@ Install one package. It has no runtime or peer dependencies.
 ```package-install
 npm install @opencoredev/sms-sdk
 ```
+
+The npm package is scoped: you install `@opencoredev/sms-sdk`. `opencoredev/sms-sdk` is the [GitHub repository](https://github.com/opencoredev/sms-sdk), not a package name. SMS SDK is an MIT-licensed library, not an SMS provider, and it charges nothing per message. It sends through your own provider account, and the provider bills you for usage. To try it with no account, follow the [quick start](/getting-started/quick-start), which sends through the in-memory `memory()` adapter.
+
+Checked against the npm release, 0.1.1, on 2026-12-05.
+
+## What a real send needs
+
+| You need | Details |
+| --- | --- |
+| A provider account | Twilio, Telnyx, Plivo, Vonage, Bandwidth, or Sinch, with API credentials. SMS SDK has no account or API key of its own. |
+| A sender that account may use | Not always a phone number: a long code, toll-free number, short code, alphanumeric sender ID where the country allows it, or a pool such as a Twilio Messaging Service. See [sender types](/providers/overview#sender-types). |
+| US registration | Texting US recipients from a standard 10-digit number needs A2P 10DLC registration through your provider. Toll-free numbers and short codes have their own verification or approval. See [US sender registration](/providers/registration-and-consent#do-you-need-10dlc). |
+
+Tests need none of these: the `memory()` adapter from `@opencoredev/sms-sdk/testing` records messages without a network call.
 
 ## Requirements
 
@@ -44,10 +58,11 @@ Each part is its own subpath, and importing one adapter never loads another. The
 | `@opencoredev/sms-sdk/webhooks` | `parseSmsWebhook()`, `parseSmsWebhooks()`, and per-provider verify helpers |
 | `@opencoredev/sms-sdk/testing` | The `memory()` adapter, `mockFetch()`, signed webhook builders, the adapter contract harness |
 | `@opencoredev/sms-sdk/encoding` | `estimateSegments`, `isGsm7`, GSM-7 tables, `SEGMENT_LIMITS` |
+| `@opencoredev/sms-sdk/mcp` | `createSmsMcpServer()`, `serveSmsMcpStdio()`, and `createSmsMcpHttpHandler()` to put an `SmsClient` behind an [MCP server](/reference/mcp) |
 
 {/* unreleased: remove when sms-sdk#6 ships */}
 :::note[Coming in the next release, 0.2.0]
-`parseSmsWebhooks()` and the suppression-list helpers ship in 0.2.0. The current npm version, 0.1.1, doesn't export them yet. Track it in [the release PR](https://github.com/opencoredev/sms-sdk/pull/6).
+`parseSmsWebhooks()`, the suppression-list helpers, and the `@opencoredev/sms-sdk/mcp` subpath ship in 0.2.0. The current npm version, 0.1.1, doesn't export them yet. Track it in [the release PR](https://github.com/opencoredev/sms-sdk/pull/6).
 :::
 
 ## Environment variables
