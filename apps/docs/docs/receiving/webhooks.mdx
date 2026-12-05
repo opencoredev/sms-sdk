@@ -10,12 +10,12 @@ Providers tell you whether a message arrived, and pass on texts people send to y
 To receive delivery status webhooks in your app:
 
 1. Add a public HTTPS `POST` route. To test on your machine, expose it with a tunnel.
-2. Tell the provider about it. Pass `webhookUrl` on each send, or set the status URL once in the provider's console. Bandwidth only uses the callback URL on your messaging application, Vonage sends status webhooks only with JWT auth, and Sinch also needs `providerOptions.sinch.deliveryReport`. Details are in [Where to point webhooks](/reference/webhook-events#where-to-point-webhooks).
-3. Verify the signature against the raw body before you trust any field. `parseSmsWebhook()` does this and throws `WebhookSignatureError` for a forged request.
-4. Store `event.dedupeKey` and answer repeats with a 2xx, because providers retry.
+2. Tell the provider about it. Pass `webhookUrl` on each send, or set the status URL once in the provider's console. Plivo takes it only per message, so pass `webhookUrl` on every Plivo send. Bandwidth only uses the callback URL on your messaging application, Vonage sends status webhooks only with JWT auth, and Sinch also needs `providerOptions.sinch.deliveryReport`. Details are in [Where to point webhooks](/reference/webhook-events#where-to-point-webhooks).
+3. Pass the untouched request to `parseSmsWebhook()` before you trust any field. It checks the provider's signature or credentials and throws `WebhookSignatureError` when that check fails. Bandwidth and Sinch can put several events in one request; see [Duplicates and ordering](#duplicates-and-ordering).
+4. Record `event.dedupeKey` in the same transaction as the status update, and answer repeats with a 2xx, because providers retry.
 5. Match `event.providerId` to the `providerId` you saved when you sent, and keep the furthest status, so a late `message.sent` never overwrites `message.delivered`.
 
-If verification fails on a request you saved, paste it into the [webhook signature verifier](/tools/sms-webhook-verifier) to see which check failed.
+If a saved Twilio, Telnyx, Plivo, or Vonage request fails verification, paste it into the [webhook signature verifier](/tools/sms-webhook-verifier) to see which check failed. For Bandwidth and Sinch, see [Webhook security](/receiving/webhook-security#how-each-provider-signs).
 
 ## One handler
 
@@ -61,7 +61,7 @@ export async function handleSmsWebhook(request: Request): Promise<Response> {
 
 The handler answers 401 to forged requests, acknowledges repeats without handling them twice, and records the events it cares about. For another provider, change `provider` and `credentials`; each provider's credentials are in [Webhook security](/receiving/webhook-security#how-each-provider-signs).
 
-`parseSmsWebhook()` reads the raw body itself, because the signature covers the exact bytes. Do not read or parse the body before calling it.
+`parseSmsWebhook()` reads the raw body itself, because most providers sign the exact bytes. Do not read or parse the body before calling it.
 
 :::warning[Twilio and Plivo sign the URL]
 Behind a proxy or on most hosting platforms, your app sees a different URL from the one the provider called, and verification fails. Pass `publicUrl` with the exact URL from the provider console. See [Webhook security](/receiving/webhook-security#fix-url-mismatches-behind-a-proxy).

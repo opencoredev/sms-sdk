@@ -106,7 +106,7 @@ The memory store has `delete`. A store you write needs some way for an operator 
 
 ### Is it safe to retry an SMS send after a timeout?
 
-Only with the same `idempotencyKey` and a store. The retry then either returns the first result or throws `HandoffUnknownError` without sending. A retry with a new key, or without a store, can text the customer twice.
+Only with the same `idempotencyKey`, the same message, and a store that still holds the first record. The retry then returns the first result, throws `HandoffUnknownError` without sending, or throws `IdempotencyInProgressError` while the first attempt is still running, in which case retry later. A retry with a new key, without a store, or after the record has expired can text the customer twice.
 
 ### Does Twilio or Telnyx deduplicate repeated sends?
 
@@ -114,7 +114,7 @@ No. None of the six supported providers deduplicates SMS sends, so the client ha
 
 ### Do batch sends use the same keys?
 
-Yes. `sms.sendMany()` sends each item through `send()`, so give each item its own key. When you retry a batch, items that were already accepted return their stored result instead of sending again, and items with an unknown outcome come back with `ok: false` and a `HandoffUnknownError`. `sendMany()` ships in 0.2.0; on 0.1.1, loop over `send()`. {/* unreleased: remove when sms-sdk#6 ships */}
+Yes. `sms.sendMany()` sends each item through `send()`, so give each item its own key. With a store, a retried batch with the same keys and messages returns the stored result for items that were already accepted, and items with an unknown outcome come back with `ok: false` and a `HandoffUnknownError`. Without a store, or after a record expires, those items send again. `sendMany()` ships in 0.2.0; on 0.1.1, loop over `send()`. {/* unreleased: remove when sms-sdk#6 ships */}
 
 ## Next steps
 
