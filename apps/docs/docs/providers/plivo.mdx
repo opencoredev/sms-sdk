@@ -1,11 +1,13 @@
 ---
 title: "Plivo SMS API with TypeScript: first send and verified delivery callbacks"
-description: "Send SMS through the Plivo Message API from TypeScript, verify V2-signed delivery callbacks against the exact public URL, and test offline, using fetch or SMS SDK."
+description: "Send SMS through the Plivo Message API from Node.js or TypeScript, verify V2-signed delivery callbacks against the exact public URL, and test offline, using fetch or SMS SDK."
 sidebar:
   label: "Plivo"
 search:
-  keywords: ["plivo sms api", "plivo message api", "plivo signature v2", "plivo callback", "plivo typescript", "plivo next.js"]
+  keywords: ["plivo sms api", "plivo message api", "plivo signature v2", "plivo callback", "plivo delivery callback node.js", "plivo typescript", "plivo next.js"]
 ---
+
+To send an SMS with Plivo from Node.js, `POST` `src`, `dst`, `text`, and a callback `url` to `https://api.plivo.com/v1/Account/{auth_id}/Message/` with your Auth ID and Auth Token as Basic auth. To verify each delivery callback, recompute `X-Plivo-Signature-V2` as an HMAC-SHA256 of your public callback URL plus the nonce header, keyed with the Auth Token.
 
 This guide takes a TypeScript server from a Plivo Auth ID and Auth Token to a verified delivery callback. You send one SMS with the raw Plivo Message API, verify a signed callback by hand, then build the same thing with the SMS SDK `plivo()` adapter: a protected send route, an opt-out check, a Next.js callback route that drops duplicates and replays, and tests that run offline. The second half of the page is the adapter reference. To compare providers first, see [Choose a provider](/providers/overview).
 
@@ -134,7 +136,7 @@ export async function verifyPlivoCallback(request: Request, publicUrl: string, a
 
 `crypto.subtle.verify` compares in constant time, so the check doesn't leak how much of a guessed signature was right. The function throws when the headers are missing or no signature matches, and returns the form fields only after a match.
 
-Notice what it does not check. The body is not part of the signature, and there is no timestamp. Anyone who captures one signed request can send it again, or send the same URL, nonce, and signature with a different body, and it still verifies. Two habits close most of that gap: serve the callback over HTTPS, and record each nonce you accept so a second request with the same nonce is ignored. The SMS SDK version below does both. For status that moves money, confirm it with `GET /v1/Account/{auth_id}/Message/{message_uuid}/` before acting on it.
+Notice what it does not check. The body is not part of the signature, and there is no timestamp. Anyone who captures one signed request can send it again, or send the same URL, nonce, and signature with a different body, and it still verifies. Two habits close most of that gap: serve the callback over HTTPS, and record each nonce you accept so a second request with the same nonce is ignored. The SMS SDK version below does both: `parseSmsWebhook({ provider: "plivo", request, publicUrl, credentials: { authToken } })` checks either signature header against `publicUrl` and throws `WebhookSignatureError` when none matches, and the handler records the nonce. To see why a saved callback fails, paste it into the [online signature checker](/tools/sms-webhook-verifier). For status that moves money, confirm it with `GET /v1/Account/{auth_id}/Message/{message_uuid}/` before acting on it.
 
 ## Common setup errors
 
@@ -543,14 +545,15 @@ export async function POST(request: Request): Promise<Response> {
       publicUrl: "https://example.com/webhooks/sms/plivo",
       credentials: { authToken: process.env.PLIVO_AUTH_TOKEN ?? "" },
     });
-    if (!(await db.webhookEvents.insertIfNew(event.dedupeKey))) {
-      return new Response(null, { status: 200 }); // the same status, seen before
-    }
-    if (event.type === "message.delivered" || event.type === "message.undelivered") {
-      await db.messages.updateStatus(event.providerId, event.type, event.errorCode);
-    } else if (event.type === "recipient.opted_out") {
-      await db.suppressions.add(event.from);
-    }
+    // One transaction: if a write fails, the dedupe key rolls back too and Plivo's retry is handled.
+    await db.transaction(async (tx) => {
+      if (!(await tx.webhookEvents.insertIfNew(event.dedupeKey))) return; // the same status, seen before
+      if (event.type === "message.delivered" || event.type === "message.undelivered") {
+        await tx.messages.updateStatus(event.providerId, event.type, event.errorCode);
+      } else if (event.type === "recipient.opted_out") {
+        await tx.suppressions.add(event.from);
+      }
+    });
     return new Response(null, { status: 200 });
   } catch (error) {
     if (error instanceof WebhookSignatureError) return new Response("Invalid signature", { status: 401 });

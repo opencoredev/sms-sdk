@@ -1,11 +1,13 @@
 ---
 title: "Telnyx SMS API with TypeScript: send, verify, and test"
-description: "Send SMS through the Telnyx API v2 from TypeScript, verify Ed25519 webhooks in Next.js, and test offline with signed fixtures, using fetch or SMS SDK."
+description: "Send SMS through the Telnyx API v2 from TypeScript, verify Telnyx webhook signatures (Ed25519) in Next.js, and test offline with signed fixtures, using fetch or SMS SDK."
 sidebar:
   label: "Telnyx"
 search:
-  keywords: ["telnyx sms api", "telnyx api v2", "telnyx webhook signature", "telnyx ed25519", "telnyx next.js"]
+  keywords: ["telnyx sms api", "telnyx api v2", "telnyx webhook signature", "verify telnyx webhook typescript", "telnyx ed25519", "telnyx next.js"]
 ---
+
+To send an SMS with Telnyx, `POST` `from`, `to`, and `text` to `https://api.telnyx.com/v2/messages` with an API v2 key as a Bearer token. To verify its webhooks, check the Ed25519 signature in `telnyx-signature-ed25519` over `${timestamp}|${rawBody}` with your public key, and reject timestamps older than 300 seconds.
 
 This guide takes a TypeScript server from a Telnyx API key to a verified delivery event. You send one SMS with the raw Telnyx API v2, verify a signed webhook by hand, then build the same thing with the SMS SDK `telnyx()` adapter: a protected send route, a Next.js webhook route that drops duplicates, and tests that run offline. The second half of the page is the adapter reference. To compare providers first, see [Choose a provider](/providers/overview).
 
@@ -126,6 +128,8 @@ export async function verifyTelnyxWebhook(request: Request, publicKey: string): 
 ```
 
 The function rejects requests without both headers, requests older than five minutes, and bodies that don't match the signature. It returns the parsed JSON only after the check passes. You still have to map Telnyx's statuses, drop duplicate deliveries, and detect STOP replies yourself, which is what the SMS SDK version below does.
+
+With SMS SDK, `parseSmsWebhook({ provider: "telnyx", request, credentials: { publicKey } })` runs the same checks and returns a typed event. When a check fails it throws `WebhookSignatureError`, whose `reason` says which one: `missing_signature`, `malformed_signature`, `stale_timestamp`, `invalid_credentials`, or `invalid_signature`. To see why a saved request fails, paste it into the [SMS webhook verifier](/tools/sms-webhook-verifier).
 
 ## Common setup errors
 
