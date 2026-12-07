@@ -1,9 +1,21 @@
 ---
-title: "Receive webhooks"
-description: "Receive delivery status updates and inbound texts from any provider as verified SmsEvent objects, in Next.js, Hono, or Bun.serve."
+title: "Receive SMS delivery status webhooks and inbound texts"
+description: "Receive SMS delivery status webhooks and inbound texts from Twilio, Telnyx, Plivo, Vonage, Bandwidth, or Sinch as verified SmsEvent objects, in Next.js, Hono, or Bun.serve."
+sidebar:
+  label: "Receive webhooks"
 ---
 
 Providers tell you whether a message arrived, and pass on texts people send to your number, by calling a URL on your server. `parseSmsWebhook()` checks that the request really came from the provider, then gives you the same `SmsEvent` shape for all six providers.
+
+To receive delivery status webhooks in your app:
+
+1. Add a public HTTPS `POST` route. To test on your machine, expose it with a tunnel.
+2. Tell the provider about it. Pass `webhookUrl` on each send, or set the status URL once in the provider's console. Plivo takes it only per message, so pass `webhookUrl` on every Plivo send. Bandwidth only uses the callback URL on your messaging application, Vonage sends status webhooks only with JWT auth, and Sinch also needs `providerOptions.sinch.deliveryReport`. Each provider's setting is listed in [the webhook URL table](/reference/webhook-events#where-to-point-webhooks).
+3. Pass the untouched request to `parseSmsWebhook()` before you trust any field. It checks the provider's signature or credentials and throws `WebhookSignatureError` when that check fails. Bandwidth and Sinch can put several events in one request. On npm 0.1.1, `parseSmsWebhook()` throws `WebhookPayloadError` for a multi-event Bandwidth callback and returns only the first entry of a Sinch batch; `parseSmsWebhooks()`, which returns every event, ships in 0.2.0. See [Duplicates and ordering](#duplicates-and-ordering). {/* unreleased: remove when sms-sdk#6 ships */}
+4. Record `event.dedupeKey` in the same transaction as the status update, and answer repeats with a 2xx, because providers retry.
+5. Match `event.providerId` to the `providerId` you saved when you sent, and keep the furthest status, so a late `message.sent` never overwrites `message.delivered`. A status can arrive before you saved the send, so upsert by `providerId` instead of updating only existing rows.
+
+If a saved Twilio, Telnyx, Plivo, or Vonage request fails verification, paste it into the [webhook signature verifier](/tools/sms-webhook-verifier) to see which check failed. For Bandwidth and Sinch, see [how each provider signs requests](/receiving/webhook-security#how-each-provider-signs).
 
 ## One handler
 
@@ -26,30 +38,34 @@ export async function handleSmsWebhook(request: Request): Promise<Response> {
     throw error;
   }
 
-  if (!(await db.webhookEvents.insertIfNew(event.dedupeKey))) {
-    return new Response(null, { status: 200 }); // a repeat: acknowledge and stop
-  }
+  // One transaction: if a write fails, the dedupe key rolls back too and the provider's retry is handled.
+  await db.transaction(async (tx) => {
+    if (!(await tx.webhookEvents.insertIfNew(event.dedupeKey))) return; // a repeat: acknowledge and stop
 
-  switch (event.type) {
-    case "message.delivered":
-    case "message.undelivered":
-    case "message.filtered":
-      await db.messages.updateStatus(event.providerId, event.type, event.errorCode);
-      break;
-    case "message.received":
-      await db.inbox.save({ from: event.from, to: event.to, body: event.body, providerId: event.providerId });
-      break;
-    case "recipient.opted_out":
-      await db.suppressions.add(event.from);
-      break;
-  }
+    switch (event.type) {
+      case "message.queued":
+      case "message.sent":
+      case "message.delivered":
+      case "message.undelivered":
+      case "message.filtered":
+        // Upserts by providerId and keeps the furthest status, so an early or late callback is never lost.
+        await tx.messages.updateStatus(event.providerId, event.type, event.errorCode);
+        break;
+      case "message.received":
+        await tx.inbox.save({ from: event.from, to: event.to, body: event.body, providerId: event.providerId });
+        break;
+      case "recipient.opted_out":
+        await tx.suppressions.add(event.from);
+        break;
+    }
+  });
   return new Response(null, { status: 200 });
 }
 ```
 
-The handler answers 401 to forged requests, acknowledges repeats without handling them twice, and records the events it cares about. For another provider, change `provider` and `credentials`; each provider's credentials are in [Webhook security](/receiving/webhook-security#how-each-provider-signs).
+The handler answers 401 to forged requests, acknowledges repeats without handling them twice, and records the events it cares about in the same transaction as the dedupe key. It handles one event per request. For Twilio, Telnyx, Plivo, or Vonage, change `provider` and `credentials`; each provider's credentials are in [Webhook security](/receiving/webhook-security#how-each-provider-signs). Bandwidth and Sinch can send several events in one request, which this single-event handler doesn't cover: use `parseSmsWebhooks()` for them, from 0.2.0, as shown in [Duplicates and ordering](#duplicates-and-ordering). {/* unreleased: remove when sms-sdk#6 ships */}
 
-`parseSmsWebhook()` reads the raw body itself, because the signature covers the exact bytes. Do not read or parse the body before calling it.
+`parseSmsWebhook()` reads the raw body itself, because the provider's check needs the request exactly as it arrived. Do not read or parse the body before calling it.
 
 :::warning[Twilio and Plivo sign the URL]
 Behind a proxy or on most hosting platforms, your app sees a different URL from the one the provider called, and verification fails. Pass `publicUrl` with the exact URL from the provider console. See [Webhook security](/receiving/webhook-security#fix-url-mismatches-behind-a-proxy).
@@ -105,7 +121,8 @@ SMS SDK is tested on Node.js and Bun; edge runtimes have the APIs it needs but a
 | --- | --- |
 | `message.queued`, `message.sent`, `message.delivered`, `message.undelivered`, `message.filtered` | The status of a message you sent changed. |
 | `message.received` | Someone texted your number. |
-| `recipient.opted_out`, `recipient.opted_in`, `recipient.help` | Someone replied STOP, START, or HELP. See [STOP, HELP, and opt-outs](/receiving/opt-outs). |
+| `recipient.opted_out`, `recipient.help` | Someone replied STOP or HELP, or a similar keyword. See [STOP, HELP, and opt-outs](/receiving/opt-outs). |
+| `recipient.opted_in` | The provider flagged an opt-in. Only Twilio does, when its webhook carries `OptOutType=START`. Any other START reply, including a Twilio one without that flag, arrives as `message.received`. |
 | `unrecognized` | A verified event SMS SDK does not map, such as Twilio `read`. `raw` holds the payload. |
 
 Every event has `provider`, `dedupeKey`, and `raw`, plus `occurredAt` when the payload includes a time. Full shapes are in [Webhook events](/reference/webhook-events).
@@ -119,10 +136,11 @@ import { db } from "./db";
 import { sms } from "./sms";
 
 const result = await sms.send({ to: "+14155550123", body: "Your order has shipped." });
-await db.messages.create({ id: result.id, provider: result.provider, providerId: result.providerId, to: "+14155550123", status: result.delivery });
+// Upsert: a status webhook may have created the row first, so fill in the send details and keep any status already recorded.
+await db.messages.saveSent({ id: result.id, provider: result.provider, providerId: result.providerId, to: "+14155550123", status: result.delivery });
 ```
 
-Point status callbacks at your route in the provider's console or per message with `webhookUrl`. Where to set it differs by provider: see [Where to point webhooks](/reference/webhook-events#where-to-point-webhooks) and each provider page. Not every carrier reports handset delivery, so a `message.sent` with nothing after it usually means delivered. How each provider's statuses map to events is in [Status mapping](/reference/webhook-events#status-mapping).
+Point status callbacks at your route in the provider's console or per message with `webhookUrl`. Where to set it differs by provider: see [Where to point webhooks](/reference/webhook-events#where-to-point-webhooks) and each provider page. Not every carrier reports handset delivery, so a `message.sent` with nothing after it means delivery to the phone is unconfirmed, not that it failed. Telnyx's `delivery_unconfirmed` status also arrives as `message.sent`. How each provider's statuses map to events is in [Status mapping](/reference/webhook-events#status-mapping).
 
 ## Replies
 
