@@ -51,7 +51,7 @@ This is what differs between the two APIs underneath your code. Once your app se
 | Failed delivery statuses | `undelivered`, `failed` | `sending_failed`, `delivery_failed`, `expired` |
 | Validity period | `ValidityPeriod`, 1 to 36,000 seconds | `validity_period_secs`, in milliseconds despite the name. The `telnyx()` adapter doesn't set it |
 
-In SMS SDK, both sets of failed statuses arrive as `message.undelivered`, except Twilio error 30007 and Telnyx errors 40002, 40003, and 40322, which arrive as `message.filtered`. A Twilio signature check can't verify a Telnyx webhook: you verify Telnyx's Ed25519 signature with your account's public key, on its own route, as [step 3](#3-move-webhooks) shows.
+SMS SDK maps these failed statuses to `message.undelivered` by default. It emits `message.filtered` for Twilio error 30007 or when the first Telnyx error is 40002, 40003, or 40322. A Twilio signature check can't verify a Telnyx webhook: you verify Telnyx's Ed25519 signature with your account's public key, on its own route, as [step 3](#3-move-webhooks) shows.
 
 ## 1. Prepare the new provider
 
