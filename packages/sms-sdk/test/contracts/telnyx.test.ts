@@ -26,6 +26,7 @@ export const telnyxFixtures: AdapterContractFixtures = {
     body: "Your order has shipped.",
     mediaUrls: [],
     webhookUrl: "https://example.com/sms/status",
+    validityPeriodSec: 600,
   },
   request: {
     url: "https://api.telnyx.com/v2/messages",
@@ -37,6 +38,7 @@ export const telnyxFixtures: AdapterContractFixtures = {
         from: "+15005550006",
         text: "Your order has shipped.",
         webhook_url: "https://example.com/sms/status",
+        validity_period_secs: 600_000,
       },
     },
   },
@@ -175,6 +177,28 @@ describe("telnyx request building", () => {
     const mock = mockFetch({ status: 200, body: { data: { id: "m1", to: [{ status: "queued" }] } } });
     const sms = createSmsClient({ adapters: [telnyx({ apiKey: "k", messagingProfileId: "p", fetch: mock.fetch })] });
     await expect(sms.send({ to: "+14155550123", body: "hi", from: { senderId: "Acme" } })).resolves.toMatchObject({ providerId: "m1" });
+  });
+
+  test("sms.send maps validityPeriodSec to validity_period_secs in milliseconds", async () => {
+    const mock = mockFetch({ status: 200, body: { data: { id: "m2", to: [{ status: "queued" }] } } });
+    const sms = createSmsClient({ adapters: [telnyx({ apiKey: "k", from: "+15005550006", fetch: mock.fetch })] });
+    await expect(sms.send({ to: "+14155550123", body: "hi", validityPeriodSec: 600 })).resolves.toMatchObject({ providerId: "m2" });
+    expect(JSON.parse(mock.calls[0]?.body ?? "")).toEqual({
+      to: "+14155550123",
+      from: "+15005550006",
+      text: "hi",
+      validity_period_secs: 600_000,
+    });
+  });
+
+  test("sms.send keeps validity_period_secs within Number.MAX_SAFE_INTEGER at the upper bound", async () => {
+    const maxSec = Math.floor(Number.MAX_SAFE_INTEGER / 1000);
+    const mock = mockFetch({ status: 200, body: { data: { id: "m3", to: [{ status: "queued" }] } } });
+    const sms = createSmsClient({ adapters: [telnyx({ apiKey: "k", from: "+15005550006", fetch: mock.fetch })] });
+    await expect(sms.send({ to: "+14155550123", body: "hi", validityPeriodSec: maxSec })).resolves.toMatchObject({ providerId: "m3" });
+    const sent = JSON.parse(mock.calls[0]?.body ?? "") as Record<string, unknown>;
+    expect(sent["validity_period_secs"]).toBe(9_007_199_254_740_000);
+    expect(Number.isSafeInteger(sent["validity_period_secs"])).toBe(true);
   });
 });
 

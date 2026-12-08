@@ -187,6 +187,9 @@ describe("fail fast before any request", () => {
   test("reserved collisions are rejected for every adapter", async () => {
     const cases: readonly (readonly [SmsSendInput["providerOptions"], () => ReturnType<typeof mockFetch>, (fetch: ReturnType<typeof mockFetch>["fetch"]) => Parameters<typeof createSmsClient>[0]["adapters"][number]])[] = [
       [{ telnyx: { extra: { webhook_url: "https://x.example" } } }, () => mockFetch(telnyxAccepted), (fetch) => telnyx({ apiKey: "k", from: FROM, fetch })],
+      [{ telnyx: { extra: { validity_period_secs: 600_000 } } }, () => mockFetch(telnyxAccepted), (fetch) => telnyx({ apiKey: "k", from: FROM, fetch })],
+      [{ telnyx: { extra: { VALIDITY_PERIOD_SECS: 600_000 } } }, () => mockFetch(telnyxAccepted), (fetch) => telnyx({ apiKey: "k", from: FROM, fetch })],
+      [{ telnyx: { extra: { Validity_Period_Secs: 600_000 } } }, () => mockFetch(telnyxAccepted), (fetch) => telnyx({ apiKey: "k", from: FROM, fetch })],
       [{ plivo: { extra: { method: "GET" } } }, () => mockFetch(plivoAccepted), (fetch) => plivo({ authId: "MA0", authToken: "t", from: FROM, fetch })],
       [{ vonage: { extra: { failover: "x" } } }, () => mockFetch(vonageAccepted), (fetch) => vonage({ apiKey: "k", apiSecret: "s", from: FROM, fetch })],
       [{ vonage: { extra: { "sms.encoding_type": "text" } } }, () => mockFetch(vonageAccepted), (fetch) => vonage({ apiKey: "k", apiSecret: "s", from: FROM, fetch })],

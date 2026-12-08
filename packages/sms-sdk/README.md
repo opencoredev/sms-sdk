@@ -137,7 +137,7 @@ The parser reads the raw body once and verifies the signature before reading any
 | Provider | Status | API | Senders | MMS | Scheduling | Validity | Webhooks |
 |---|---|---|---|---|---|---|---|
 | Twilio | supported | Messages `2010-04-01` | long code, toll-free, short code, alphanumeric, Messaging Service | yes | yes (Messaging Service) | 1-36000 s | HMAC-SHA1 |
-| Telnyx | supported | Messaging v2 | long code, toll-free, short code, alphanumeric, messaging profile | yes | yes | no | Ed25519 |
+| Telnyx | supported | Messaging v2 | long code, toll-free, short code, alphanumeric, messaging profile | yes | yes | 1-9007199254740 s | Ed25519 |
 | Plivo | partial | Message API | long code, toll-free, short code, alphanumeric, Powerpack | yes | no | 5-10799 s | HMAC-SHA256 V2 |
 | Vonage | partial | Messages API v1 | long code, toll-free, alphanumeric | no | no | 20-604800 s | HS256 JWT (JWT auth only) |
 | Bandwidth | partial | Messaging API v2 | long code, toll-free, short code | yes | no | no | application boundary |

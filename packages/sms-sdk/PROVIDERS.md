@@ -77,7 +77,7 @@ Webhooks:
 
 Sources:
 
-- Send a message: https://developers.telnyx.com/api/messaging/send-message
+- Send a message: https://developers.telnyx.com/api/messaging/send-message and https://developers.telnyx.com/api-reference/messages/send-a-message.md (checked 2026-12-08)
 - Messaging webhooks: https://developers.telnyx.com/docs/messaging/messages/receiving-webhooks
 - Webhook delivery contract: https://developers.telnyx.com/development/api-fundamentals/webhooks/receiving-webhooks
 - Error catalog: https://developers.telnyx.com/development/api-fundamentals/api-errors and https://developers.telnyx.com/data/api-errors.json
@@ -86,8 +86,8 @@ Sources:
 Sending:
 
 - Endpoint: `POST https://api.telnyx.com/v2/messages`, JSON, `Authorization: Bearer <API key>`.
-- Fields used: `to`, `from` (number, short code, or alphanumeric ID), `messaging_profile_id` (required for number pools and alphanumeric senders), `text`, `media_urls` with `type: "MMS"`, `webhook_url`, `send_at` (ISO 8601).
-- No validity-period field exists in the request schema (re-checked 2026-12-03 against Telnyx Messaging API v2 `POST /v2/messages`), so `validityPeriodSec` is unsupported.
+- Fields used: `to`, `from` (number, short code, or alphanumeric ID), `messaging_profile_id` (required for number pools and alphanumeric senders), `text`, `media_urls` with `type: "MMS"`, `webhook_url`, `send_at` (ISO 8601), `validity_period_secs` (sent as `validityPeriodSec * 1000`).
+- Validity period (checked 2026-12-08 against https://developers.telnyx.com/api-reference/messages/send-a-message.md): `CreateMessageRequest` documents `validity_period_secs` (`type: number`, default `3600000` ms / 1 hour) in **milliseconds** despite the field name, with no explicit min or max bounds in the schema. The adapter multiplies `validityPeriodSec` by `1000` and enforces SDK bounds of `1` to `Math.floor(Number.MAX_SAFE_INTEGER / 1000)` (`9,007,199,254,740`) seconds so `validityPeriodSec * 1000` remains a safe integer.
 - Response ID: `data.id`. Recipient status `data.to[0].status`: `queued`, `sending`, `sent`, `expired`, `sending_failed`, `delivery_unconfirmed`, `delivered`, `delivery_failed`, `read`.
 - Error body: `{ errors: [{ code, title, detail, source, meta }] }`.
 
@@ -101,7 +101,7 @@ Provider options (`providerOptions.telnyx`), from the `CreateMessageRequest` sch
 | `autoDetect` | `auto_detect` | boolean, Telnyx default `false` |
 | `encoding` | `encoding` | `auto` (default), `gsm7` (400 if a character can't be encoded), `ucs2` |
 
-Reserved: `to`, `from`, `messaging_profile_id`, `text`, `media_urls`, `type`, `webhook_url`, `send_at`. The schema has no other optional fields.
+Reserved: `to`, `from`, `messaging_profile_id`, `text`, `media_urls`, `type`, `webhook_url`, `send_at`, `validity_period_secs`. Not typed: `tags` (array of strings; `extra` accepts scalar values only).
 
 Error classification:
 

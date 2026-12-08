@@ -153,11 +153,23 @@ describe("unsupported fields throw UnsupportedFieldError before fetch", () => {
     expect(mock.calls).toHaveLength(0);
   });
 
-  test("telnyx rejects validityPeriodSec", async () => {
-    const mock = mockFetch({ status: 200, body: {} });
-    const sms = createSmsClient({ adapters: [telnyx({ apiKey: "key", from: "+15005550006", fetch: mock.fetch })] });
+  test("bandwidth rejects validityPeriodSec", async () => {
+    const mock = mockFetch({ status: 202, body: {} });
+    const sms = createSmsClient({
+      adapters: [
+        bandwidth({
+          userId: "u1",
+          apiToken: "tok",
+          apiSecret: "sec",
+          applicationId: "app1",
+          from: "+15005550006",
+          fetch: mock.fetch,
+        }),
+      ],
+    });
     const error = await rejection(sms.send({ to: "+14155550123", body: "hi", validityPeriodSec: 600 }));
     expect(error).toBeInstanceOf(UnsupportedFieldError);
+    expect(error).toMatchObject({ field: "validityPeriodSec", providerName: "bandwidth" });
     expect(mock.calls).toHaveLength(0);
   });
 
@@ -197,6 +209,18 @@ describe("unsupported fields throw UnsupportedFieldError before fetch", () => {
     });
     const error = await rejection(sms.send({ to: "+14155550123", body: "hi", validityPeriodSec: 36_001 }));
     expect(error).toBeInstanceOf(InvalidMessageError);
+    expect(mock.calls).toHaveLength(0);
+  });
+
+  test("telnyx rejects validityPeriodSec outside safe millisecond range before fetch", async () => {
+    const mock = mockFetch({ status: 200, body: {} });
+    const sms = createSmsClient({ adapters: [telnyx({ apiKey: "key", from: "+15005550006", fetch: mock.fetch })] });
+    const maxSec = Math.floor(Number.MAX_SAFE_INTEGER / 1000);
+    for (const bad of [0, -1, 1.5, maxSec + 1]) {
+      const error = await rejection(sms.send({ to: "+14155550123", body: "hi", validityPeriodSec: bad }));
+      expect(error).toBeInstanceOf(InvalidMessageError);
+      expect(error).toMatchObject({ field: "validityPeriodSec" });
+    }
     expect(mock.calls).toHaveLength(0);
   });
 
@@ -262,15 +286,38 @@ describe("sms.validate", () => {
     client.validate({ to: "+14155550123", body: "hi" });
     expect(mock.calls).toHaveLength(0);
   });
+
+  test("telnyx accepts valid validityPeriodSec and rejects out-of-range values", () => {
+    const client = createSmsClient({ adapters: [telnyx({ apiKey: "k", from: "+15005550006" })] });
+    const maxSec = Math.floor(Number.MAX_SAFE_INTEGER / 1000);
+    for (const valid of [1, 600, maxSec]) {
+      const ok = client.validate({ to: "+14155550123", body: "hi", validityPeriodSec: valid });
+      expect(ok.supported).toBe(true);
+      expect(ok.adapterCandidates).toEqual(["telnyx"]);
+      expect(ok.issues).toEqual([]);
+    }
+    for (const bad of [0, -1, 1.5, maxSec + 1]) {
+      const invalid = client.validate({ to: "+14155550123", body: "hi", validityPeriodSec: bad });
+      expect(invalid.supported).toBe(false);
+      expect(invalid.issues).toContainEqual(expect.objectContaining({ code: "invalid_field", field: "validityPeriodSec" }));
+    }
+  });
 });
 
 describe("capabilities()", () => {
   test("exposes adapter metadata", () => {
-    const sms = createSmsClient({ adapters: [memory({ name: "a" }), plivo({ authId: "MA1", authToken: "t" })] });
+    const sms = createSmsClient({
+      adapters: [memory({ name: "a" }), plivo({ authId: "MA1", authToken: "t" }), telnyx({ apiKey: "k" })],
+    });
     const info = sms.capabilities();
-    expect(info.map((entry) => entry.name)).toEqual(["a", "plivo"]);
+    expect(info.map((entry) => entry.name)).toEqual(["a", "plivo", "telnyx"]);
     expect(info[1]?.support.status).toBe("partial");
     expect(info[1]?.capabilities.validityPeriod).toEqual({ minSec: 5, maxSec: 10_799 });
+    expect(info[2]?.support.status).toBe("supported");
+    expect(info[2]?.capabilities.validityPeriod).toEqual({
+      minSec: 1,
+      maxSec: Math.floor(Number.MAX_SAFE_INTEGER / 1000),
+    });
   });
 });
 

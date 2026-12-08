@@ -110,7 +110,7 @@ await sms.send({
 
 - Type: positive integer
 - Optional
-- How long the provider may keep trying before the message expires. Needs `capabilities.validityPeriod`. Ranges: Twilio 1 to 36000, Plivo 5 to 10799, Vonage 20 to 604800, Sinch 1 to 2592000. Telnyx and Bandwidth do not support it. Out of range throws `InvalidMessageError`.
+- How long the provider may keep trying before the message expires. Needs `capabilities.validityPeriod`. Ranges: Twilio 1 to 36000, Telnyx 1 to 9007199254740 (from 0.2.0, sent in milliseconds as `validity_period_secs`), Plivo 5 to 10799, Vonage 20 to 604800, Sinch 1 to 2592000. Bandwidth does not support it. Out of range throws `InvalidMessageError`.
 
 ### `webhookUrl`
 
