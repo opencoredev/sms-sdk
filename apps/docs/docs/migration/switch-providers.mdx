@@ -5,7 +5,7 @@ sidebar:
 description: "How to switch from Twilio to Telnyx, or between any two SMS providers, without rewriting your code: swap one adapter, move the sender and webhooks, run both during cutover, and keep a rollback path."
 ---
 
-To switch from Twilio to Telnyx without rewriting your code, send through a provider-neutral client and swap the provider underneath it. With SMS SDK, you replace the `twilio()` adapter with `telnyx()` in one file; your `sms.send()` calls, error handling, and the function that handles webhook events stay the same, and you add a Telnyx webhook route next to the Twilio one. The exceptions are Twilio-only settings: drop `validityPeriodSec`, replace a Messaging Service sender, and review any `providerOptions.twilio` entries, as [step 2](#2-swap-the-adapter) shows. The rest of the work is outside your code: the sender number (buy one or port yours), its 10DLC or toll-free registration, the webhook URL, and the public key that verifies Telnyx webhooks.
+To switch from Twilio to Telnyx without rewriting your code, send through a provider-neutral client and swap the provider underneath it. With SMS SDK, you replace the `twilio()` adapter with `telnyx()` in one file; your `sms.send()` calls, error handling, and the function that handles webhook events stay the same, and you add a Telnyx webhook route next to the Twilio one. The exceptions are settings the Telnyx adapter doesn't take: drop `validityPeriodSec`, replace a Messaging Service sender, and review any `providerOptions.twilio` entries, as [step 2](#2-swap-the-adapter) shows. The rest of the work is outside your code: the sender number (buy one or port yours), its 10DLC or toll-free registration, the webhook URL, and the public key that verifies Telnyx webhooks.
 
 Telnyx also offers its own route, Twexit: a messaging profile created with the Twexit API option, which Telnyx says lets you keep your Twilio code with minimal changes and delivers inbound messages and webhooks in Twilio's format ([telnyx.com/twexit](https://telnyx.com/twexit), checked 2026-11-05). That only covers Twilio to Telnyx. SMS SDK gives you the same API for all six providers it supports, and lets you run the old and new provider side by side during cutover (step 5).
 
@@ -34,6 +34,24 @@ Per provider:
 | Sinch | `servicePlanId`, `apiToken` | Basic credentials or HMAC secret | No MMS. Set `providerOptions.sinch.deliveryReport` to get status webhooks. |
 
 The [provider comparison](/providers/overview) has the full capability and sender tables.
+
+## Twilio and Telnyx APIs side by side
+
+This is what differs between the two APIs underneath your code. Once your app sends through SMS SDK, the adapters and `parseSmsWebhook()` handle these rows: your send calls use one API and your webhook handler gets the same `SmsEvent` type from both, apart from the provider-specific settings in [step 2](#2-swap-the-adapter). If your code still calls the `twilio` package, do [Migrate from the Twilio SDK](/migration/migrate-from-twilio) first. Checked against Twilio's Message resource and Telnyx's messaging docs on 2026-12-08.
+
+| | Twilio Programmable Messaging | Telnyx Messaging API v2 |
+| --- | --- | --- |
+| Send request | Form-encoded `POST https://api.twilio.com/2010-04-01/Accounts/{AccountSid}/Messages.json` | JSON `POST https://api.telnyx.com/v2/messages` |
+| Auth | Basic: Account SID and Auth Token, or an API key and secret | `Authorization: Bearer <API key>` |
+| Message ID | `sid`: `SM` or `MM` plus 32 hex characters | `data.id` |
+| Webhook body | Flat form fields: `MessageSid`, `MessageStatus`, `ErrorCode` | JSON: `data.event_type`, with the message under `data.payload` |
+| Webhook events | Status callbacks as an outbound message's status changes, and a separate inbound message webhook | `message.sent`, `message.finalized`, `message.received` |
+| Signature | `X-Twilio-Signature`: HMAC-SHA1, keyed with your Auth Token, over the full URL and the sorted POST parameters | `telnyx-signature-ed25519`: Ed25519 over the `telnyx-timestamp` value and the raw body, joined by a pipe character, checked with your account's public key |
+| Replay window | None. No timestamp is signed, so deduplicate every webhook | Telnyx says to reject timestamps older than 5 minutes. SMS SDK uses 300 seconds |
+| Failed delivery statuses | `undelivered`, `failed` | `sending_failed`, `delivery_failed`, `expired` |
+| Validity period | `ValidityPeriod`, 1 to 36,000 seconds | `validity_period_secs`, in milliseconds despite the name. The `telnyx()` adapter doesn't set it |
+
+In SMS SDK, both sets of failed statuses arrive as `message.undelivered`, except Twilio error 30007 and Telnyx errors 40002, 40003, and 40322, which arrive as `message.filtered`. A Twilio signature check can't verify a Telnyx webhook: you verify Telnyx's Ed25519 signature with your account's public key, on its own route, as [step 3](#3-move-webhooks) shows.
 
 ## 1. Prepare the new provider
 
@@ -77,7 +95,7 @@ export const sms = createSmsClient({
 
 A field the new provider does not support throws `UnsupportedFieldError` instead of being dropped. For Twilio to Telnyx:
 
-- Remove `validityPeriodSec`. Telnyx has no such field.
+- Remove `validityPeriodSec`. The `telnyx()` adapter doesn't support it.
 - `sendAt` works from any Telnyx sender, not only a Messaging Service.
 - A `{ messagingService: "MG…" }` sender becomes a Telnyx messaging profile ID or a number.
 - Alphanumeric senders need `messagingProfileId` on the `telnyx()` adapter.
@@ -175,6 +193,16 @@ Until you release the old number or close the account, rollback is a code change
 - Remove the old adapter and credentials once no message uses it and its late webhooks have stopped.
 - Keep old message IDs in your database. They never match the new provider's IDs, and they do not need to.
 - Compare delivery rates per provider from your stored `provider` and status events.
+
+## FAQ
+
+### Can I switch from Twilio to Telnyx without changing any code?
+
+Not if your code calls the Twilio API or the `twilio` package. Telnyx's Twexit profile comes closest: Telnyx says it lets you keep your Twilio code with minimal changes and sends webhooks in Twilio's format, but it only covers a move to Telnyx. With SMS SDK, you first move your sends and webhooks onto the SDK ([Migrate from the Twilio SDK](/migration/migrate-from-twilio)). After that, switching is the adapter in one file, the Twilio-only settings in [step 2](#2-swap-the-adapter), and a new webhook route, and the same change moves you to Plivo, Vonage, Bandwidth, or Sinch instead.
+
+### Will my Twilio webhook signature check work for Telnyx webhooks?
+
+No. Twilio signs with HMAC-SHA1 and your Auth Token, and Telnyx signs with Ed25519 and a timestamp, verified with your account's public key. Add a Telnyx route as in [step 3](#3-move-webhooks). To check one captured request by hand, paste it into the [SMS webhook signature verifier](/tools/sms-webhook-verifier), which runs in your browser.
 
 ## Next steps
 
