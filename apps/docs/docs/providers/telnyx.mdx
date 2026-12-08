@@ -17,7 +17,7 @@ Everything here uses Telnyx API v2: `https://api.telnyx.com/v2` with a Bearer AP
 
 **Supported.** Requests, responses, the error catalog, and webhook signing follow Telnyx's official documentation and its official Node SDK, and the adapter passes the shared contract tests. Limits to know:
 
-- No validity period. Telnyx's send request has no expiry field, so `validityPeriodSec` throws `UnsupportedFieldError`.
+- No validity period. The adapter doesn't map `validityPeriodSec` to Telnyx's `validity_period_secs` field (which, despite its name, takes milliseconds), so `validityPeriodSec` throws `UnsupportedFieldError`.
 - Alphanumeric senders need `messagingProfileId` on the adapter.
 - Webhooks are verified with a public key, not the API key. The URL is not signed.
 - Webhook timestamps must be within 300 seconds of now by default.

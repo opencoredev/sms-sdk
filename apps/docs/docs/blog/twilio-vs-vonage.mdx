@@ -7,6 +7,8 @@ description: "Twilio vs Vonage from the code side: how each SMS API sends, authe
 
 Most Twilio vs Vonage comparisons rank the two on price, channels, and review scores. If you're choosing an SMS API for your own backend, the differences that cost you time are in the code: how a send is authenticated, what a failure looks like, how webhooks are signed, and what happens when someone replies STOP.
 
+_Updated 2026-12-08: checked against Twilio's and Vonage's API docs and SMS SDK 0.1.1 on npm, and added Vonage's channel failover._
+
 This post compares Twilio's Programmable Messaging API with Vonage's Messages API on those points, from the TypeScript side. It doesn't list prices, because they depend on country, number type, and volume. Check [Twilio's](https://www.twilio.com/en-us/sms/pricing/us) and [Vonage's](https://www.vonage.com/communications-apis/sms/pricing/) pricing pages.
 
 SMS SDK, which this site documents, is an open-source TypeScript library with adapters for both providers. It isn't a carrier. You still need an account with Twilio, Vonage, or both.
@@ -19,6 +21,7 @@ Both send transactional SMS through a REST API, sell US long codes and toll-free
 - **Twilio's sends are form-encoded with Basic auth. Vonage's Messages API takes JSON, ideally with an application JWT.** Vonage's Basic auth gets no webhooks, and it fails with 401 for a number linked to an application.
 - **Webhook signing differs.** Twilio signs the URL and form fields with HMAC-SHA1 and no timestamp. Vonage signs a JWT with HS256 and a timestamp, and its claims include a hash of the body.
 - **Twilio offers more sender types and features.** It has short codes, MMS, scheduling, and Messaging Services. Through the Messages API's SMS channel, Vonage covers long codes, toll-free numbers, and alphanumeric sender IDs, with no MMS on that channel and no scheduling.
+- **Vonage's `failover` switches channels, not providers.** A Messages API request can carry a `failover` array of follow-up messages on SMS, MMS, RCS, WhatsApp, Messenger, Viber, or email, which Vonage sends in order when the message before it is `rejected` ([Vonage's failover guide](https://developer.vonage.com/en/messages/guides/failover-message)). All of them go through your Vonage account. Falling back from Vonage to Twilio, or the other way, needs a layer above both APIs, as [Use both from one client](#use-both-from-one-client) shows.
 - **Twilio documents its errors more completely.** Its error dictionary is machine-readable and says which HTTP 429s weren't processed. Vonage lists error codes but not which HTTP status each one uses.
 
 If you need MMS, short codes, or scheduled sends, Twilio fits better. If you only send text and want JSON requests with signed, timestamped webhooks, the Vonage Messages API is the cleaner surface. You can also use both. See [Use both from one client](#use-both-from-one-client).
@@ -126,7 +129,7 @@ export const sms = createSmsClient({
 });
 ```
 
-Vonage sends first. Twilio sends only when Vonage refuses the message for a reason tied to the account, such as bad credentials, a rate limit, or a sender problem. An opt-out, a bad number, or a timeout never falls back, so nobody gets the same text twice. Swap the order to make Twilio the primary. Each adapter sends from its own number, so recipients can see either one.
+Vonage sends first. Twilio sends only when Vonage refuses the message for a reason tied to the account, such as bad credentials, a rate limit, or a sender problem. An opt-out, a bad number, or a timeout never falls back, so nobody gets the same text twice. Swap the order to make Twilio the primary. Each adapter sends from its own number, so recipients can see either one. The Vonage adapter refuses Vonage's own `failover` field with `UnsupportedFieldError`, because those follow-up messages would go out without the client seeing their result.
 
 Each provider blocks only its own opted-out recipients, so someone who replies STOP to your Vonage number can still get a text through Twilio. The `beforeSend` check closes that gap: it reads your own suppression list, which the webhook handler below fills from both providers. In production, also give the client an [idempotency store](/sending/idempotency) so a retried request doesn't send twice.
 
