@@ -35,7 +35,7 @@ Prices change and depend on country, number type, and volume, so this post doesn
 | Provider | API | Webhook verification | Limits through SMS SDK | SMS SDK adapter |
 | --- | --- | --- | --- | --- |
 | Twilio | Programmable Messaging | HMAC-SHA1 with your Auth Token | Scheduling needs a Messaging Service sender | [Supported](/providers/twilio) |
-| Telnyx | Messaging API v2 | Ed25519 signature with a timestamp, checked against your public key | No validity period. Alphanumeric senders need a messaging profile. | [Supported](/providers/telnyx) |
+| Telnyx | Messaging API v2 | Ed25519 signature with a timestamp, checked against your public key | Alphanumeric senders need a messaging profile. `validityPeriodSec` ships in 0.2.0. | [Supported](/providers/telnyx) |
 | Plivo | Message API v1 | HMAC-SHA256 (V2) with your Auth Token. The body isn't signed and there's no timestamp. | No scheduled sends. Plivo doesn't document its error bodies, so fewer rejections are recognized. | [Partial](/providers/plivo) |
 | Vonage | Messages API v1 | JWT (HS256) signed with your signature secret | No MMS or short codes. Basic auth gets no webhooks, so use JWT. | [Partial](/providers/vonage) |
 | Bandwidth | Messaging API v2 | Not signed. Checked with Basic credentials you set on the application. | Supports SMS and MMS. No per-message webhook URL or scheduled sends. | [Partial](/providers/bandwidth) |
@@ -82,7 +82,7 @@ try {
 }
 ```
 
-Moving from Twilio to Telnyx, or from Telnyx to Plivo, changes the adapter import and its credentials. The `send()` calls, the error categories, and the webhook events stay the same. `parseSmsWebhook()` [verifies each provider's signature scheme](/receiving/webhook-security) and returns one event shape, so a single handler covers delivery updates, inbound messages, and STOP replies from any of them. A field the new provider can't send, such as a validity period on Telnyx, throws `UnsupportedFieldError` before any request, so it can't be dropped silently.
+Moving from Twilio to Telnyx, or from Telnyx to Plivo, changes the adapter import and its credentials. The `send()` calls, the error categories, and the webhook events stay the same. `parseSmsWebhook()` [verifies each provider's signature scheme](/receiving/webhook-security) and returns one event shape, so a single handler covers delivery updates, inbound messages, and STOP replies from any of them. A field the new provider can't send, such as a scheduled send on Plivo or a validity period on Bandwidth, throws `UnsupportedFieldError` before any request, so it can't be dropped silently.
 
 Coming from the `twilio` package? [Migrate from the Twilio SDK](/migration/migrate-from-twilio) moves your code first while you stay on Twilio. [Switch providers](/migration/switch-providers) then covers the account side, webhooks, opt-outs, and a rollback path.
 

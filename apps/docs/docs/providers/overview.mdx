@@ -46,14 +46,14 @@ Maps to `mediaUrls`, `sendAt`, `validityPeriodSec`, and `webhookUrl` on `send()`
 | Provider | MMS | Scheduling | Validity | Webhook URL |
 | --- | --- | --- | --- | --- |
 | Twilio | ✅ max 10 | ✅ Msg Service | 1 to 36,000 s | ✅ |
-| Telnyx | ✅ | ✅ | ❌ | ✅ |
+| Telnyx | ✅ | ✅ | ≥ 1 s\* | ✅ |
 | Plivo | ✅ | ❌ | 5 to 10,799 s | ✅ |
 | Vonage (JWT) | ❌ | ❌ | 20 to 604,800 s | ✅ |
 | Vonage (Basic) | ❌ | ❌ | 20 to 604,800 s | ❌ |
 | Bandwidth | ✅\* | ❌ | ❌ | ❌ |
 | Sinch | ❌ | ✅ | 1 to 2,592,000 s | ✅ |
 
-\* Bandwidth MMS (`mediaUrls`) ships in 0.2.0. Every adapter sends text. An unsupported field throws `UnsupportedFieldError` before any request, so nothing is sent.
+\* Telnyx validity period (`validityPeriodSec`, 1 to 9,007,199,254,740 s, sent as `validity_period_secs` in milliseconds) and Bandwidth MMS (`mediaUrls`) ship in 0.2.0. Every adapter sends text. An unsupported field throws `UnsupportedFieldError` before any request, so nothing is sent.
 
 ### Webhooks
 

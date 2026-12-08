@@ -17,7 +17,6 @@ Everything here uses Telnyx API v2: `https://api.telnyx.com/v2` with a Bearer AP
 
 **Supported.** Requests, responses, the error catalog, and webhook signing follow Telnyx's official documentation and its official Node SDK, and the adapter passes the shared contract tests. Limits to know:
 
-- No validity period. The adapter doesn't map `validityPeriodSec` to Telnyx's `validity_period_secs` field (which, despite its name, takes milliseconds), so `validityPeriodSec` throws `UnsupportedFieldError`.
 - Alphanumeric senders need `messagingProfileId` on the adapter.
 - Webhooks are verified with a public key, not the API key. The URL is not signed.
 - Webhook timestamps must be within 300 seconds of now by default.
@@ -509,7 +508,7 @@ US A2P traffic to mobile numbers needs 10DLC registration, toll-free numbers nee
 | --- | --- |
 | MMS | Yes, sent with `type: "MMS"` |
 | Scheduling (`sendAt`) | Yes, from any sender |
-| Validity period | No |
+| Validity period (`validityPeriodSec`) | Yes (from 0.2.0). 1 to 9,007,199,254,740 seconds, sent as `validity_period_secs` in milliseconds (Telnyx defaults to `3600000` ms / 1 hour and documents no min/max bounds). |
 | Per-message `webhookUrl` | Yes, sent as `webhook_url` |
 
 ## Provider options
@@ -538,7 +537,7 @@ await sms.send({
 | `encoding` | `encoding` | `"auto" \| "gsm7" \| "ucs2"`. With `"gsm7"`, Telnyx answers 400 if a character has no GSM-7 form. |
 | `extra` | any other field | `Record<string, string \| number \| boolean>`, sent as is |
 
-Unknown keys and wrong types throw before any request, and the options go out only when the `telnyx` adapter sends. `extra` cannot set the fields SMS SDK owns: `to`, `from`, `messaging_profile_id`, `text`, `media_urls`, `type`, `webhook_url`, and `send_at`. See [`providerOptions`](/reference/send#provideroptions) for how options interact with fallback and idempotency.
+Unknown keys and wrong types throw before any request, and the options go out only when the `telnyx` adapter sends. `extra` cannot set the fields SMS SDK owns: `to`, `from`, `messaging_profile_id`, `text`, `media_urls`, `type`, `webhook_url`, `send_at`, and `validity_period_secs`. See [`providerOptions`](/reference/send#provideroptions) for how options interact with fallback and idempotency.
 
 ## Webhooks
 
@@ -573,7 +572,6 @@ The current npm version, 0.1.1, doesn't have `sms.getMessage()` yet. It ships in
 
 ## Limitations
 
-- No `validityPeriodSec`. For an expiry, use Twilio, Plivo, Vonage, or Sinch.
 - Error 40008 is not mapped to `message.filtered`, because Telnyx's pages disagree on its meaning. It stays `message.undelivered`.
 
 ## Error codes
@@ -596,9 +594,9 @@ Telnyx does not document a `Retry-After` header, but SMS SDK honors one on a rat
 
 ## Official documentation
 
-Checked on 2026-10-08. The full evidence list is in [PROVIDERS.md](https://github.com/opencoredev/sms-sdk/blob/main/packages/sms-sdk/PROVIDERS.md).
+Checked on 2026-10-08 (`validity_period_secs` checked on 2026-12-08). The full evidence list is in [PROVIDERS.md](https://github.com/opencoredev/sms-sdk/blob/main/packages/sms-sdk/PROVIDERS.md).
 
-- [Send a message](https://developers.telnyx.com/api/messaging/send-message)
+- [Send a message](https://developers.telnyx.com/api/messaging/send-message) ([Markdown reference](https://developers.telnyx.com/api-reference/messages/send-a-message.md))
 - [Receiving messaging webhooks](https://developers.telnyx.com/docs/messaging/messages/receiving-webhooks)
 - [Webhook delivery and signing](https://developers.telnyx.com/development/api-fundamentals/webhooks/receiving-webhooks)
 - [API errors](https://developers.telnyx.com/development/api-fundamentals/api-errors)

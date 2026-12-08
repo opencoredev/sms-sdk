@@ -58,12 +58,16 @@ export type TelnyxOptions = {
   readonly fetch?: FetchLike;
 };
 
+// Telnyx documents validity_period_secs in milliseconds with no explicit min/max bounds;
+// cap seconds so validityPeriodSec * 1000 stays within JS safe integers.
+const TELNYX_MAX_VALIDITY_PERIOD_SEC = Math.floor(Number.MAX_SAFE_INTEGER / 1000);
+
 /** Static capabilities of the Telnyx adapter. */
 export const TELNYX_CAPABILITIES: SmsCapabilities = freezeCapabilities({
   sendText: true,
   mms: true,
   scheduling: true,
-  validityPeriod: null,
+  validityPeriod: { minSec: 1, maxSec: TELNYX_MAX_VALIDITY_PERIOD_SEC },
   webhookUrlOverride: true,
   inbound: true,
   deliveryReceipts: true,
@@ -84,7 +88,7 @@ const TELNYX_SPEC_SOURCE = {
     /** `encoding`: `"gsm7"` fails with a 400 on characters outside GSM-7; `"ucs2"` turns off smart encoding. Default `"auto"`. */
     encoding: { type: "enum", wire: "encoding", values: ["auto", "gsm7", "ucs2"] },
   },
-  reserved: ["to", "from", "messaging_profile_id", "text", "media_urls", "type", "webhook_url", "send_at"],
+  reserved: ["to", "from", "messaging_profile_id", "text", "media_urls", "type", "webhook_url", "send_at", "validity_period_secs"],
 } as const satisfies ProviderOptionsSpec;
 
 /**
@@ -117,6 +121,7 @@ export type TelnyxMessageRequest = {
   type?: "SMS" | "MMS";
   webhook_url?: string;
   send_at?: string;
+  validity_period_secs?: number;
 };
 
 /**
@@ -224,6 +229,9 @@ export function buildTelnyxRequest(message: AdapterMessage, messagingProfileId: 
   }
   if (message.sendAt !== undefined) {
     request.send_at = message.sendAt.toISOString();
+  }
+  if (message.validityPeriodSec !== undefined) {
+    request.validity_period_secs = message.validityPeriodSec * 1000;
   }
   for (const field of message.providerFields ?? []) {
     request[field.wire] = field.value;
