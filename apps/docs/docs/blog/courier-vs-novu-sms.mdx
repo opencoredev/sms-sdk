@@ -15,7 +15,7 @@ SMS SDK, which this site documents, is an open-source TypeScript library. It isn
 
 - **Courier** is a hosted notification API. One `send` call can reach email, SMS, push, and chat, with templates, user preferences, and a delivery log in its dashboard. It routes across the providers you connect to it.
 - **Novu** is open-source notification infrastructure. You build a workflow with steps such as SMS, email, delay, and digest, then trigger it for a subscriber, on Novu Cloud or on your own servers.
-- **A library** sends from your code to your provider. There are no workflows or dashboards, and nothing to host or pay for besides the provider. You write the templates, preferences, and retries yourself.
+- **A library** sends from your code to your provider. There are no workflows or dashboards, and nothing to host or pay for besides the provider. You write the templates, preferences, and any queued or scheduled sends yourself.
 
 ## Side by side
 
@@ -26,8 +26,8 @@ SMS SDK, which this site documents, is an open-source TypeScript library. It isn
 | Channels | Email, SMS, push, chat, and more | Email, SMS, push, chat, in-app inbox | SMS and MMS only |
 | SMS providers | The providers you connect in Courier | 38 SMS integrations in its docs | Twilio and Telnyx (supported); Plivo, Vonage, Bandwidth, and Sinch (partial) |
 | Moving to another provider | Tries providers in order; after retrying transient errors, moves on when one can't take the message or returns an error ([routing docs](https://www.courier.com/docs/send/routing)) | Uses your primary SMS provider by default; conditions can pick another integration ([SMS docs](https://docs.novu.co/platform/integrations/sms)) | Only after a rejection the provider proves; an unknown outcome stops the chain |
-| Duplicate protection | `Idempotency-Key` header, original response replayed for 25 hours by default | `transactionId` on the trigger; a repeat is ignored | An idempotency store you pass in |
-| Inbound SMS and STOP replies | Not covered in the pages checked | Outbound only: "Novu does not receive or route inbound SMS replies" | `parseSmsWebhook()` verifies the provider's signature and returns delivery, inbound, and STOP or HELP events |
+| Duplicate protection | `Idempotency-Key` header, original response replayed for 25 hours by default | An `Idempotency-Key` header at the API, where Novu has enabled it for your organization. `transactionId` is checked later, during processing, and Novu says it isn't a substitute. | An idempotency store you pass in |
+| Inbound SMS and STOP replies | Not covered in the pages checked | Outbound only: "Novu does not receive or route inbound SMS replies" | `parseSmsWebhook()` authenticates each callback with the provider's signature or the credentials you configured, and returns delivery, inbound, and STOP or HELP events |
 | Cost | [Courier pricing](https://www.courier.com/pricing) | [Novu pricing](https://novu.co/pricing), or self-host | Free; your provider bills each message |
 
 Prices change, so this post links to them instead of quoting them.
@@ -55,11 +55,11 @@ Pick a library when:
 
 ## The fallback question
 
-Both platforms and the library can move a message to a second provider. The hard case is a request that times out or loses its connection after it was sent. The first provider may already have the message, so sending it again through another provider can text the person twice.
+Courier and SMS SDK can move a message to a second provider after a send attempt fails. Novu picks one SMS integration before it sends. The hard case is a request that times out or loses its connection after it was sent. The first provider may already have the message, so sending it again through another provider can text the person twice.
 
-Courier's routing docs say it retries transient errors, such as a rate limit or a dropped connection, before it moves to the next provider. Novu's SMS docs describe a primary provider and conditional routing, not automatic failover between SMS providers. If you send one-time codes through either, check how a timeout is handled in your routing setup before you add a second provider.
+Courier's routing docs say it retries transient errors, such as a rate limit or a dropped connection, before it moves to the next provider. Novu's conditions choose an SMS integration before the send, and its SMS docs don't describe trying another provider after a failed one. If you send one-time codes through Courier with more than one SMS provider, check how a timeout is handled in your routing setup.
 
-SMS SDK moves on only when the provider answered with a rejection that is safe to retry elsewhere, such as a sender or account problem. A timeout, a dropped connection, or a 5xx throws `HandoffUnknownError` and stops, and the idempotency key keeps a retry from sending a second text:
+SMS SDK moves on only when the provider answered with a rejection that is safe to retry elsewhere, such as a sender or account problem. A timeout, a dropped connection, or a 5xx throws `HandoffUnknownError` and stops. A retry with the same idempotency key doesn't send a second text while the store still holds that key, so use a shared, durable store in production ([Prevent duplicate sends](/sending/idempotency)):
 
 ```ts
 import { createSmsClient, HandoffUnknownError, memoryIdempotencyStore } from "@opencoredev/sms-sdk";

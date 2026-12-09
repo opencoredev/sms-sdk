@@ -19,7 +19,7 @@ To get SMS delivery status from the Vonage Messages API:
 4. **Verify each request before reading it.** Vonage signs Messages webhooks by default with an HS256 JWT in the `Authorization` header. Check it with your signature secret, its `iat`, and its `payload_hash` against the raw body ([by hand](#verify-a-webhook-with-the-raw-api) or [with SMS SDK](#webhooks)).
 5. **Answer with a 2xx and drop duplicates.** Vonage counts any status from 200 to 205 as received and retries anything else, so the same event can arrive twice. Store each event once per `message_uuid` and status. The SMS statuses are `submitted`, `delivered`, `rejected`, and `undeliverable`; the [Webhooks](#webhooks) table maps each one.
 
-The rest of this page builds that: [a raw send](#send-an-sms-with-the-raw-messages-api), [a verified webhook](#verify-a-webhook-with-the-raw-api), [common setup errors](#common-setup-errors) and [error codes](#error-codes), then the same flow with the `vonage()` adapter.
+The rest of this page shows each piece. [The raw send](#send-an-sms-with-the-raw-messages-api) uses Basic auth from a number that isn't linked to an application, so it's a first test only and gets no status webhooks. [The raw webhook check](#verify-a-webhook-with-the-raw-api), [common setup errors](#common-setup-errors), and [error codes](#error-codes) follow, then [the full flow with the `vonage()` adapter](#build-it-with-sms-sdk) over JWT auth.
 
 ## SMS API or Messages API?
 
