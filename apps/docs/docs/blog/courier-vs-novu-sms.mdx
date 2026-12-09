@@ -1,0 +1,125 @@
+---
+title: "Courier vs Novu vs a library for SMS in Node.js"
+type: blog
+date: 2026-12-09
+description: "Courier and Novu are notification platforms for many channels. If your Node.js app only sends SMS through your own provider, a library is often enough."
+---
+
+If SMS is one channel among email, push, and in-app messages, and people outside engineering edit the templates, use a notification platform: Courier if you want a hosted send API, Novu if you want workflows you can also self-host. If your Node.js server only sends and receives SMS through your own Twilio, Telnyx, or other provider account, a library such as SMS SDK is usually enough, and it keeps another service out of the path of every text.
+
+_Checked 2026-12-09 against Courier's and Novu's documentation and SMS SDK 0.1.1 on npm._
+
+SMS SDK, which this site documents, is an open-source TypeScript library. It isn't a carrier or a hosted service: it calls your provider's API from your server. Courier and Novu don't send SMS themselves either. All three need an SMS provider account.
+
+## The short answer
+
+- **Courier** is a hosted notification API. One `send` call can reach email, SMS, push, and chat, with templates, user preferences, and a delivery log in its dashboard. It routes across the providers you connect to it.
+- **Novu** is open-source notification infrastructure. You build a workflow with steps such as SMS, email, delay, and digest, then trigger it for a subscriber, on Novu Cloud or on your own servers.
+- **A library** sends from your code to your provider. There are no workflows or dashboards, and nothing to host or pay for besides the provider. You write the templates, preferences, and retries yourself.
+
+## Side by side
+
+| | Courier | Novu | SMS SDK |
+| --- | --- | --- | --- |
+| What it is | Hosted notification API | Open-source notification infrastructure (MIT core), cloud or self-hosted | MIT TypeScript library, zero runtime dependencies |
+| Where the send runs | Courier's service calls your provider | Novu's workers call your provider | Your server calls your provider |
+| Channels | Email, SMS, push, chat, and more | Email, SMS, push, chat, in-app inbox | SMS and MMS only |
+| SMS providers | The providers you connect in Courier | 38 SMS integrations in its docs | Twilio and Telnyx (supported); Plivo, Vonage, Bandwidth, and Sinch (partial) |
+| Moving to another provider | Tries providers in order; after retrying transient errors, moves on when one can't take the message or returns an error ([routing docs](https://www.courier.com/docs/send/routing)) | Uses your primary SMS provider by default; conditions can pick another integration ([SMS docs](https://docs.novu.co/platform/integrations/sms)) | Only after a rejection the provider proves; an unknown outcome stops the chain |
+| Duplicate protection | `Idempotency-Key` header, original response replayed for 25 hours by default | `transactionId` on the trigger; a repeat is ignored | An idempotency store you pass in |
+| Inbound SMS and STOP replies | Not covered in the pages checked | Outbound only: "Novu does not receive or route inbound SMS replies" | `parseSmsWebhook()` verifies the provider's signature and returns delivery, inbound, and STOP or HELP events |
+| Cost | [Courier pricing](https://www.courier.com/pricing) | [Novu pricing](https://novu.co/pricing), or self-host | Free; your provider bills each message |
+
+Prices change, so this post links to them instead of quoting them.
+
+## Where the platforms win
+
+Pick Courier or Novu when:
+
+- **SMS is one channel of several.** One event fans out to email, push, and SMS, and a user without a phone number still gets the email.
+- **Non-engineers own the copy.** Both keep templates in a dashboard, so changing a message doesn't need a deploy.
+- **Users choose their channels.** Both store per-user notification preferences and apply them before sending.
+- **Notifications need timing.** Novu's workflows have delay and digest steps. Courier has Journeys with digest and throttling.
+- **You want one delivery log** across channels instead of checking each provider's console.
+
+Building those on top of a library means writing a template store, a preferences table, a job queue, and an admin screen yourself.
+
+## Where a library is enough
+
+Pick a library when:
+
+- **Your app only texts.** One-time codes, alerts, and order updates from a TypeScript or Node.js backend, with copy that lives in your code.
+- **You don't want another hop in the send path.** Each extra service adds an account, an API key, a dashboard, and another thing that can be down when a code has to go out.
+- **You receive SMS too.** Replies and STOP keywords arrive at your provider's webhook. With a library, you verify and handle them in the same codebase that sends. Novu's SMS docs say it doesn't receive replies.
+- **You need to control what happens on a timeout.** See the next section.
+
+## The fallback question
+
+Both platforms and the library can move a message to a second provider. The hard case is a request that times out or loses its connection after it was sent. The first provider may already have the message, so sending it again through another provider can text the person twice.
+
+Courier's routing docs say it retries transient errors, such as a rate limit or a dropped connection, before it moves to the next provider. Novu's SMS docs describe a primary provider and conditional routing, not automatic failover between SMS providers. If you send one-time codes through either, check how a timeout is handled in your routing setup before you add a second provider.
+
+SMS SDK moves on only when the provider answered with a rejection that is safe to retry elsewhere, such as a sender or account problem. A timeout, a dropped connection, or a 5xx throws `HandoffUnknownError` and stops, and the idempotency key keeps a retry from sending a second text:
+
+```ts
+import { createSmsClient, HandoffUnknownError, memoryIdempotencyStore } from "@opencoredev/sms-sdk";
+import { telnyx } from "@opencoredev/sms-sdk/telnyx";
+import { twilio } from "@opencoredev/sms-sdk/twilio";
+
+const sms = createSmsClient({
+  adapters: [
+    twilio({
+      accountSid: process.env.TWILIO_ACCOUNT_SID ?? "",
+      authToken: process.env.TWILIO_AUTH_TOKEN ?? "",
+      from: "+15550100001",
+    }),
+    telnyx({ apiKey: process.env.TELNYX_API_KEY ?? "", from: "+15550100002" }),
+  ],
+  fallback: "on-known-rejection",
+  // Use a shared store in production; this one lives in one process.
+  idempotency: { store: memoryIdempotencyStore() },
+});
+
+try {
+  const result = await sms.send({
+    to: "+14155550123",
+    body: "Your code is 482913",
+    idempotencyKey: "login:chl_42", // one key per login challenge, not per attempt
+  });
+  console.log(result.provider, result.attemptedProviders); // "telnyx" ["twilio", "telnyx"] if Twilio refused
+} catch (error) {
+  if (error instanceof HandoffUnknownError) {
+    // Twilio may have the message. Telnyx was not tried. Look it up before resending.
+    console.error("Outcome unknown:", error.reason, error.providerName);
+  }
+  throw error;
+}
+```
+
+[SMS fallback without double-texting](/blog/sms-fallback-without-duplicate-texts) explains which rejections are safe to retry elsewhere.
+
+## Using both
+
+The choice isn't permanent or exclusive. You can send one-time codes, which need to go out fast and exactly once, through a library, and add a notification platform later for product notifications across channels. Keep the two paths separate, and keep one opt-out list that both check, so someone who replied STOP doesn't get texts from the other path. See [STOP, HELP, and opt-outs](/receiving/opt-outs).
+
+## FAQ
+
+### Is SMS SDK an alternative to Courier or Novu?
+
+Only for the SMS part. It has no templates dashboard, user preferences, workflows, or other channels. It replaces the provider-specific SMS code you'd otherwise write, and it adds provider fallback, idempotency, and verified webhooks.
+
+### Do Courier and Novu replace Twilio?
+
+No. Both send SMS through a provider you connect, such as Twilio or Telnyx, and you still register senders (10DLC or toll-free in the US) with that provider. See [10DLC registration for developers](/blog/10dlc-registration-for-developers).
+
+### Can I self-host Novu?
+
+Yes. Novu's core is open source under the MIT license, and its docs describe self-hosting it. Some features are in its paid Enterprise edition.
+
+## Related
+
+- [What SMS SDK is, and when to use a notification platform instead](/getting-started/overview#when-to-use-a-notification-platform-instead)
+- [SMS fallback without double-texting](/blog/sms-fallback-without-duplicate-texts): when a second provider should take a text.
+- [How to send SMS from TypeScript or Node.js](/blog/send-sms-api-typescript): the raw request for six providers, then the same send with SMS SDK.
+- [Twilio alternatives](/blog/twilio-alternative): what changes in your code and your account when you switch providers.
+- [Quick start](/getting-started/quick-start)
