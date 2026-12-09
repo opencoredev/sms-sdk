@@ -1,13 +1,25 @@
 ---
-title: "Vonage SMS API with TypeScript: Messages API sends, signed webhooks, and offline tests"
-description: "Send SMS through the Vonage Messages API from TypeScript, verify signed JWT webhooks in Next.js, and test offline, using fetch or the SMS SDK vonage() adapter."
+title: "Vonage SMS API: Messages API v1 in TypeScript"
+description: "Send SMS with the Vonage Messages API: POST /v1/messages returns 202 and a message_uuid, and signed status webhooks report delivered or rejected."
 sidebar:
   label: "Vonage"
 search:
-  keywords: ["vonage sms api", "vonage messages api", "nexmo sms api", "vonage signed webhooks", "vonage next.js"]
+  keywords: ["vonage sms api", "vonage messages api", "nexmo sms api", "vonage signed webhooks", "vonage message status webhook", "vonage sms api error codes", "vonage next.js"]
 ---
 
 This guide takes a TypeScript server from a Vonage account to a verified delivery event. You send one SMS with the raw Messages API, verify a signed webhook by hand, then build the same thing with the SMS SDK `vonage()` adapter: a send module that never texts twice, a Next.js webhook route, and tests that run offline. The second half of the page is the adapter reference. To compare providers first, see [Choose a provider](/providers/overview).
+
+## Delivery status webhooks in five steps
+
+To get SMS delivery status from the Vonage Messages API:
+
+1. **Keep the account on the Messages API format.** In the dashboard settings, the SMS setting picks which format your SMS webhooks use. Leave it on Messages API, which Vonage selects for new accounts, so status webhooks arrive in the format this page verifies.
+2. **Set a Status URL on a Messages application.** Create an application with the Messages capability, set its Status URL (and Inbound URL for replies) to a public HTTPS route, and link your number to it. A per-message `webhook_url` overrides the Status URL for that message only.
+3. **Send with JWT auth.** Sign requests with the application ID and private key. Vonage documents that Basic auth doesn't support webhooks.
+4. **Verify each request before reading it.** Vonage signs Messages webhooks by default with an HS256 JWT in the `Authorization` header. Check it with your signature secret, its `iat`, and its `payload_hash` against the raw body ([by hand](#verify-a-webhook-with-the-raw-api) or [with SMS SDK](#webhooks)).
+5. **Answer with a 2xx and drop duplicates.** Vonage counts any status from 200 to 205 as received and retries anything else, so the same event can arrive twice. Store each event once per `message_uuid` and status. The SMS statuses are `submitted`, `delivered`, `rejected`, and `undeliverable`; the [Webhooks](#webhooks) table maps each one.
+
+The rest of this page shows each piece. [The raw send](#send-an-sms-with-the-raw-messages-api) uses Basic auth from a number that isn't linked to an application, so it's a first test only and gets no status webhooks. [The raw webhook check](#verify-a-webhook-with-the-raw-api), [common setup errors](#common-setup-errors), and [error codes](#error-codes) follow, then [the full flow with the `vonage()` adapter](#build-it-with-sms-sdk) over JWT auth.
 
 ## SMS API or Messages API?
 
