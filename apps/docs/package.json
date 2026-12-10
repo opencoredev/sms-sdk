@@ -15,12 +15,12 @@
     "check:snippets": "bun scripts/check-snippets.ts"
   },
   "dependencies": {
-    "blume": "2.2.7"
+    "blume": "2.3.0"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.4",
-    "@types/node": "^25.9.4",
-    "hono": "^4.13.18",
+    "@types/bun": "^1.4.5",
+    "@types/node": "^25.9.12",
+    "hono": "^4.13.24",
     "typescript": "^5.9.3"
   }
 }
