@@ -80,13 +80,15 @@ describe("lookup", () => {
     expect(lookup({ provider: "twilio", status: 403, code: "" })).toMatchObject({ category: "auth" });
     expect(lookup({ provider: "telnyx", status: 401, code: "40300" })).toMatchObject({ category: "compliance" });
     expect(lookup({ provider: "plivo", status: 401, code: "" })).toMatchObject({ category: "auth" });
-    expect(lookup({ provider: "plivo", status: 429, code: "" })).toMatchObject({ category: "rate_limited" });
+    expect(lookup({ provider: "plivo", status: 429, code: "", fromProvider: true })).toMatchObject({ category: "rate_limited" });
+    expect(lookup({ provider: "plivo", status: 429, code: "" })).toEqual({ kind: "unknown", reason: "unexpected_status" });
     expect(lookup({ provider: "plivo", status: 404, code: "" })).toMatchObject({ category: "request" });
     expect(lookup({ provider: "vonage", status: 402, code: "" })).toMatchObject({ category: "account" });
     expect(lookup({ provider: "vonage", status: 403, code: "" })).toMatchObject({ category: "auth" });
     expect(lookup({ provider: "bandwidth", status: 403, code: "" })).toMatchObject({ category: "auth" });
     expect(lookup({ provider: "bandwidth", status: 404, code: "" })).toMatchObject({ category: "account" });
-    expect(lookup({ provider: "bandwidth", status: 429, code: "" })).toMatchObject({ category: "rate_limited" });
+    expect(lookup({ provider: "bandwidth", status: 429, code: "", fromProvider: true })).toMatchObject({ category: "rate_limited" });
+    expect(lookup({ provider: "bandwidth", status: 429, code: "" })).toEqual({ kind: "unknown", reason: "unexpected_status" });
     expect(lookup({ provider: "bandwidth", status: 400, code: "" })).toMatchObject({ category: "request" });
     expect(lookup({ provider: "sinch", status: 403, code: "40004" })).toMatchObject({ category: "auth" });
     expect(lookup({ provider: "sinch", status: 429, code: "TOO_MANY_REQUESTS" })).toMatchObject({ category: "rate_limited" });

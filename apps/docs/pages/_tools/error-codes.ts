@@ -47,7 +47,7 @@ export const PROVIDERS: Readonly<Record<LookupProvider, ProviderInfo>> = {
     name: "Bandwidth",
     usesCode: false,
     codeHint: "SMS SDK classifies Bandwidth's send errors by HTTP status only.",
-    proof: "The reply's JSON has Bandwidth's type or description field",
+    proof: "The reply's JSON has a non-empty type or description string from Bandwidth",
   },
   sinch: { name: "Sinch", usesCode: true, codeHint: "The code field of Sinch's error JSON, such as 40004." },
 };
@@ -58,7 +58,8 @@ export type LookupInput = {
   readonly code: string;
   /**
    * Plivo and Bandwidth: whether the reply carries the field that shows the
-   * provider wrote it. Only a 429 depends on it. Defaults to true.
+   * provider wrote it. Only a 429 depends on it. Defaults to false: a 429
+   * proves nothing until the reader confirms that field.
    */
   readonly fromProvider?: boolean;
 };
@@ -75,7 +76,7 @@ export type LookupResult =
   | { readonly kind: "unknown"; readonly reason: UnknownReason };
 
 /** A provider reply in the shape that provider documents for errors. */
-export function errorBody(provider: LookupProvider, code: string, fromProvider = true): string {
+export function errorBody(provider: LookupProvider, code: string, fromProvider = false): string {
   const value = code.trim();
   switch (provider) {
     case "twilio":
@@ -118,7 +119,7 @@ export function lookup(input: LookupInput): LookupResult {
   const code = input.code.trim();
   const outcome = INTERPRETERS[input.provider](
     input.status,
-    errorBody(input.provider, code, input.fromProvider ?? true),
+    errorBody(input.provider, code, input.fromProvider ?? false),
     new Headers(),
   );
   switch (outcome.kind) {
@@ -242,7 +243,7 @@ export const STATUS_RULES: readonly StatusRule[] = [
   },
   {
     provider: "bandwidth",
-    rule: "401 and 403 are auth, 404 is account. A 429 is rate_limited only when the reply has Bandwidth's type or description field; without one it is an unknown outcome. Every other 4xx is request.",
+    rule: "401 and 403 are auth, 404 is account. A 429 is rate_limited only when the reply has a non-empty type or description string; without one it is an unknown outcome. Every other 4xx is request.",
   },
   {
     provider: "sinch",

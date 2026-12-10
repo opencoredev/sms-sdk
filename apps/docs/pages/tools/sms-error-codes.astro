@@ -118,7 +118,7 @@ try {
         </div>
         <p class="method mono" data-out="hint">{PROVIDERS.twilio.codeHint}</p>
         <label class="check" data-field="proof" hidden>
-          <input type="checkbox" checked data-in="proof" />
+          <input type="checkbox" data-in="proof" />
           <span data-out="proof-label"></span>
         </label>
 
@@ -772,7 +772,7 @@ try {
         provider: chosen,
         status: Number(field("status")?.value ?? ""),
         code: PROVIDERS[chosen].usesCode ? (field("code")?.value ?? "") : "",
-        fromProvider: field("proof")?.checked ?? true,
+        fromProvider: field("proof")?.checked ?? false,
       });
       const verdict = out("verdict");
       const checks = out("checks");
@@ -828,8 +828,6 @@ try {
         const code = field("code");
         if (status) status.value = button.dataset.status ?? "400";
         if (code) code.value = button.dataset.code ?? "";
-        const proof = field("proof");
-        if (proof) proof.checked = true;
         run();
       }),
     );
