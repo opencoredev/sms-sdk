@@ -25,6 +25,8 @@ export type ProviderInfo = {
   /** Plivo and Bandwidth classify by HTTP status only; the code box is ignored. */
   readonly usesCode: boolean;
   readonly codeHint: string;
+  /** Plivo and Bandwidth: what proves a 429 came from the provider, asked as a checkbox. */
+  readonly proof?: string;
 };
 
 export const PROVIDERS: Readonly<Record<LookupProvider, ProviderInfo>> = {
@@ -34,6 +36,7 @@ export const PROVIDERS: Readonly<Record<LookupProvider, ProviderInfo>> = {
     name: "Plivo",
     usesCode: false,
     codeHint: "Plivo documents no error codes, so SMS SDK classifies its replies by HTTP status only.",
+    proof: "The reply's JSON has a non-empty api_id (Plivo puts one on every response it writes)",
   },
   vonage: {
     name: "Vonage",
@@ -44,6 +47,7 @@ export const PROVIDERS: Readonly<Record<LookupProvider, ProviderInfo>> = {
     name: "Bandwidth",
     usesCode: false,
     codeHint: "SMS SDK classifies Bandwidth's send errors by HTTP status only.",
+    proof: "The reply's JSON has Bandwidth's type or description field",
   },
   sinch: { name: "Sinch", usesCode: true, codeHint: "The code field of Sinch's error JSON, such as 40004." },
 };
@@ -52,6 +56,11 @@ export type LookupInput = {
   readonly provider: LookupProvider;
   readonly status: number;
   readonly code: string;
+  /**
+   * Plivo and Bandwidth: whether the reply carries the field that shows the
+   * provider wrote it. Only a 429 depends on it. Defaults to true.
+   */
+  readonly fromProvider?: boolean;
 };
 
 export type LookupResult =
@@ -62,13 +71,11 @@ export type LookupResult =
       readonly fallsBack: boolean;
       /** The error send() throws when the chain stops at this rejection. */
       readonly thrown: "ProviderAuthError" | "ProviderRateLimitedError" | "ProviderRejectedError";
-      /** Whether the code (not only the HTTP status) picked the category. */
-      readonly knownCode: boolean;
     }
   | { readonly kind: "unknown"; readonly reason: UnknownReason };
 
 /** A provider reply in the shape that provider documents for errors. */
-export function errorBody(provider: LookupProvider, code: string): string {
+export function errorBody(provider: LookupProvider, code: string, fromProvider = true): string {
   const value = code.trim();
   switch (provider) {
     case "twilio":
@@ -76,15 +83,15 @@ export function errorBody(provider: LookupProvider, code: string): string {
     case "telnyx":
       return JSON.stringify({ errors: [value ? { code: value, title: "error" } : { title: "error" }] });
     case "plivo":
-      // Plivo puts an api_id on every response it writes.
-      return JSON.stringify({ api_id: "00000000-0000-0000-0000-000000000000", error: "error" });
+      // Plivo puts an api_id on every response it writes; a proxy's reply has none.
+      return JSON.stringify(fromProvider ? { api_id: "00000000-0000-0000-0000-000000000000", error: "error" } : {});
     case "vonage":
       return JSON.stringify({
         type: value ? `https://developer.vonage.com/api-errors/messages#${value}` : "https://developer.vonage.com/api-errors",
         title: "error",
       });
     case "bandwidth":
-      return JSON.stringify({ type: "request-validation", description: "error" });
+      return JSON.stringify(fromProvider ? { type: "request-validation", description: "error" } : {});
     case "sinch":
       return JSON.stringify(value ? { code: value, text: "error" } : { text: "error" });
     default: {
@@ -109,7 +116,11 @@ export function lookup(input: LookupInput): LookupResult {
     return { kind: "invalid", message: "Enter the HTTP status of an error reply, from 400 to 599." };
   }
   const code = input.code.trim();
-  const outcome = INTERPRETERS[input.provider](input.status, errorBody(input.provider, code), new Headers());
+  const outcome = INTERPRETERS[input.provider](
+    input.status,
+    errorBody(input.provider, code, input.fromProvider ?? true),
+    new Headers(),
+  );
   switch (outcome.kind) {
     case "rejected": {
       const category = outcome.category;
@@ -123,7 +134,6 @@ export function lookup(input: LookupInput): LookupResult {
             : category === "rate_limited"
               ? "ProviderRateLimitedError"
               : "ProviderRejectedError",
-        knownCode: code !== "" && KNOWN_CODES.some((row) => row.provider === input.provider && row.code === code),
       };
     }
     case "unknown":
@@ -224,7 +234,7 @@ export const STATUS_RULES: readonly StatusRule[] = [
   { provider: "telnyx", rule: "401 and 403 are auth unless a listed code applies. A 429 without code 10011 or 40318 is an unknown outcome." },
   {
     provider: "plivo",
-    rule: "401 is auth. A 429 is rate_limited when Plivo wrote the reply (it has an api_id); without one it is an unknown outcome. Every other 4xx is request.",
+    rule: "401 is auth. A 429 is rate_limited only when the reply has Plivo's api_id; without one it is an unknown outcome. Every other 4xx is request.",
   },
   {
     provider: "vonage",
@@ -232,7 +242,7 @@ export const STATUS_RULES: readonly StatusRule[] = [
   },
   {
     provider: "bandwidth",
-    rule: "401 and 403 are auth, 404 is account. A 429 is rate_limited when Bandwidth wrote the error body. Every other 4xx is request.",
+    rule: "401 and 403 are auth, 404 is account. A 429 is rate_limited only when the reply has Bandwidth's type or description field; without one it is an unknown outcome. Every other 4xx is request.",
   },
   {
     provider: "sinch",

@@ -82,7 +82,7 @@ try {
     href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500&family=JetBrains+Mono:wght@400&display=swap"
   />
 
-  <main class="tool">
+  <div class="tool">
     <div class="wrap">
       <header class="intro">
         <p class="kicker mono">Free tool · runs in your browser</p>
@@ -117,6 +117,10 @@ try {
           </div>
         </div>
         <p class="method mono" data-out="hint">{PROVIDERS.twilio.codeHint}</p>
+        <label class="check" data-field="proof" hidden>
+          <input type="checkbox" checked data-in="proof" />
+          <span data-out="proof-label"></span>
+        </label>
 
         <div class="actions">
           <button type="button" class="primary" data-action="lookup">Look up</button>
@@ -139,30 +143,30 @@ try {
           <ol class="checks" data-out="checks"></ol>
         </div>
         <p class="note">
-          Answered by the same function each SMS SDK adapter runs on a provider's error reply (<code>interpretTwilioResponse()</code> and the others) and by <code>isFallbackEligible()</code>, in this tab. The tool assumes the reply came from the provider itself, not from a proxy in front of it. It covers errors returned when you send. Delivery errors that arrive later in a status webhook are different; see below.
+          Answered by the same function each SMS SDK adapter runs on a provider's error reply (<code>interpretTwilioResponse()</code> and the others) and by <code>isFallbackEligible()</code>, in this tab. It covers errors returned when you send. Delivery errors that arrive later in a status webhook are different; see below.
         </p>
       </section>
 
       <article class="prose">
         <h2>When SMS SDK falls back to another provider</h2>
         <p>
-          With <code>fallback: "on-known-rejection"</code>, SMS SDK sends through the next adapter only when the first provider refused for a reason tied to that one account. Each rejection gets a category, and the category decides:
+          With <code>fallback: "on-known-rejection"</code>, SMS SDK tries the next adapter only when the first provider refused for a reason tied to that one account, and only an adapter that can send the message's fields and sender type. Each rejection gets a category, and the category decides whether it is eligible:
         </p>
         <div class="table">
           <table>
             <thead>
               <tr>
                 <th scope="col">Category</th>
-                <th scope="col">Falls back</th>
+                <th scope="col">Fallback-eligible</th>
                 <th scope="col">Why</th>
               </tr>
             </thead>
             <tbody>
               <tr><td class="mono">auth</td><td>Yes</td><td>The credentials are wrong for this account only.</td></tr>
-              <tr><td class="mono">rate_limited</td><td>Yes, after retries</td><td>This account is throttled. SMS SDK retries the same provider first: 2 requests per adapter by default, honoring <code>Retry-After</code> up to <code>retry.maxDelayMs</code>.</td></tr>
+              <tr><td class="mono">rate_limited</td><td>Yes, if it persists after retries</td><td>This account is throttled. SMS SDK may retry the same provider first: up to 2 requests per adapter by default, waiting for <code>Retry-After</code> only when it fits within <code>retry.maxDelayMs</code> (10 seconds by default). A longer <code>Retry-After</code> ends the retries.</td></tr>
               <tr><td class="mono">sender</td><td>Yes</td><td>This account's sender can't be used for this message.</td></tr>
               <tr><td class="mono">account</td><td>Yes</td><td>Balance, trial limits, country permissions or a spend limit.</td></tr>
-              <tr><td class="mono">recipient</td><td>No</td><td>Another provider would refuse the number too.</td></tr>
+              <tr><td class="mono">recipient</td><td>No</td><td>The destination number, or this kind of message to it, was refused. SMS SDK stops rather than try the same message elsewhere. Check the number and the message type.</td></tr>
               <tr><td class="mono">compliance</td><td>Never</td><td>The recipient opted out or the content was blocked. A second provider must not be used to get around it.</td></tr>
               <tr><td class="mono">request</td><td>No</td><td>The request itself is wrong. A 4xx whose code SMS SDK doesn't list lands here, unless its HTTP status decides (see each provider below).</td></tr>
             </tbody>
@@ -188,7 +192,7 @@ try {
                       <th scope="col">Code</th>
                       <th scope="col">Name</th>
                       <th scope="col">Category</th>
-                      <th scope="col">Falls back</th>
+                      <th scope="col">Fallback-eligible</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -232,7 +236,7 @@ try {
         </nav>
       </article>
     </div>
-  </main>
+  </div>
 </PageLayout>
 
 <style>
@@ -674,7 +678,7 @@ try {
     rate_limited: "The provider proved it throttled this account and didn't create the message.",
     sender: "This account's sender can't be used for this message.",
     account: "Something on this account blocks the send: balance, trial limits, country permissions or a spend limit.",
-    recipient: "The number is invalid or unreachable. Another provider would refuse it too.",
+    recipient: "The destination number, or this kind of message to it, was refused. Check the number and the message type.",
     compliance: "The recipient opted out or the content was blocked.",
     request: "The request itself was refused, or SMS SDK doesn't list this code for the provider.",
   };
@@ -697,43 +701,40 @@ try {
           {
             label: "send() throws",
             state: "HandoffUnknownError",
-            text: "Look the message up with the provider, or keep the same idempotency key, before you send again.",
+            text: "Check with the provider whether it accepted the message before you send again. If you resend the same message with the same idempotency key while the store still holds this unknown record, send() throws HandoffUnknownError again and sends nothing.",
           },
         ],
       };
     }
     const fallback =
       result.category === "compliance"
-        ? "Never falls back. Add the number to your suppression list."
+        ? "Never falls back. If the person opted out, add the number to your suppression list. If the content was blocked, review the message."
         : result.fallsBack
-          ? 'With fallback: "on-known-rejection", the next adapter sends the message.'
+          ? 'Eligible. With fallback: "on-known-rejection" and another adapter that can send this message, SMS SDK tries that adapter next' +
+            (result.category === "rate_limited" ? ", once retries on this provider end." : ".")
           : "The chain stops here. Fix the cause before sending again.";
     return {
-      verdict: result.fallsBack ? "Rejected: falls back to the next provider" : "Rejected: stops here",
+      verdict: result.fallsBack ? "Rejected: eligible for fallback" : "Rejected: stops here",
       ok: result.fallsBack,
       checks: [
         {
           label: "category",
           state: result.category,
-          text:
-            CATEGORY_TEXT[result.category] +
-            (PROVIDERS[provider].usesCode && !result.knownCode && result.category !== "request"
-              ? " The HTTP status decided this, not the code."
-              : ""),
+          text: CATEGORY_TEXT[result.category] ?? "",
         },
         {
           label: "same provider",
-          state: result.category === "rate_limited" ? "retried" : "not retried",
+          state: result.category === "rate_limited" ? "may retry" : "not retried",
           text:
             result.category === "rate_limited"
-              ? "SMS SDK retries this provider first: 2 requests per adapter by default, waiting for Retry-After when it fits within retry.maxDelayMs."
+              ? "Up to 2 requests per adapter by default. SMS SDK waits for Retry-After only when it fits within retry.maxDelayMs (10 seconds by default); a longer Retry-After ends the retries."
               : "Only a proven rate limit is retried on the same provider.",
         },
         { label: "fallback", state: result.fallsBack ? "yes" : "no", text: fallback },
         {
-          label: "send() throws",
+          label: "if the chain ends here",
           state: result.thrown,
-          text: "When this is the send's only rejection, send() throws it directly. When an earlier adapter already fell back to this one, send() throws AllProvidersRejectedError with one entry per adapter.",
+          text: "If this is the send's only rejection, send() throws it as " + result.thrown + ". If an earlier adapter already rejected, send() throws AllProvidersRejectedError with one entry per adapter. If a later adapter accepts, send() resolves; if a later one has an unknown outcome, send() throws HandoffUnknownError.",
         },
       ],
     };
@@ -758,6 +759,10 @@ try {
       if (hint) hint.textContent = info.codeHint;
       const code = field("code");
       if (code) code.disabled = !info.usesCode;
+      const proof = root.querySelector<HTMLElement>('[data-field="proof"]');
+      if (proof) proof.hidden = info.proof === undefined;
+      const proofLabel = out("proof-label");
+      if (proofLabel) proofLabel.textContent = info.proof ?? "";
       hideResult();
     };
 
@@ -767,6 +772,7 @@ try {
         provider: chosen,
         status: Number(field("status")?.value ?? ""),
         code: PROVIDERS[chosen].usesCode ? (field("code")?.value ?? "") : "",
+        fromProvider: field("proof")?.checked ?? true,
       });
       const verdict = out("verdict");
       const checks = out("checks");
@@ -803,7 +809,10 @@ try {
     };
 
     root.querySelectorAll<HTMLInputElement>("[data-provider]").forEach((input) => input.addEventListener("change", showProvider));
-    root.querySelectorAll("[data-in]").forEach((input) => input.addEventListener("input", hideResult));
+    root.querySelectorAll("[data-in]").forEach((input) => {
+      input.addEventListener("input", hideResult);
+      input.addEventListener("change", hideResult);
+    });
     root.querySelector('[data-action="lookup"]')?.addEventListener("click", run);
     root.querySelectorAll<HTMLInputElement>("[data-in]").forEach((input) =>
       input.addEventListener("keydown", (event) => {
@@ -819,6 +828,8 @@ try {
         const code = field("code");
         if (status) status.value = button.dataset.status ?? "400";
         if (code) code.value = button.dataset.code ?? "";
+        const proof = field("proof");
+        if (proof) proof.checked = true;
         run();
       }),
     );

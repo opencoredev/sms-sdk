@@ -38,7 +38,6 @@ describe("KNOWN_CODES", () => {
         ...row,
         result: row.category,
       });
-      if (result.kind === "rejected") expect(result.knownCode).toBe(true);
     }
   });
 });
@@ -58,11 +57,7 @@ describe("lookup", () => {
   });
 
   test("an unlisted code is request and doesn't fall back", () => {
-    expect(lookup({ provider: "twilio", status: 400, code: "21602" })).toMatchObject({
-      category: "request",
-      fallsBack: false,
-      knownCode: false,
-    });
+    expect(lookup({ provider: "twilio", status: 400, code: "21602" })).toMatchObject({ category: "request", fallsBack: false });
   });
 
   test("5xx and a 429 without the documented rate-limit error are unknown", () => {
@@ -73,6 +68,10 @@ describe("lookup", () => {
     expect(lookup({ provider: "telnyx", status: 429, code: "10009" })).toEqual({ kind: "unknown", reason: "unexpected_status" });
     expect(lookup({ provider: "vonage", status: 429, code: "1420" })).toEqual({ kind: "unknown", reason: "unexpected_status" });
     expect(lookup({ provider: "sinch", status: 429, code: "" })).toEqual({ kind: "unknown", reason: "unexpected_status" });
+    // Plivo and Bandwidth: a 429 without the provider's own field proves nothing.
+    expect(lookup({ provider: "plivo", status: 429, code: "", fromProvider: false })).toEqual({ kind: "unknown", reason: "unexpected_status" });
+    expect(lookup({ provider: "bandwidth", status: 429, code: "", fromProvider: false })).toEqual({ kind: "unknown", reason: "unexpected_status" });
+    expect(lookup({ provider: "plivo", status: 401, code: "", fromProvider: false })).toMatchObject({ category: "auth" });
   });
 
   test("status rules on the page match the SDK", () => {
