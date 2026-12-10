@@ -62,7 +62,7 @@ A rejection falls back when the problem belongs to one provider account. It stop
 | `compliance` | Never | The recipient opted out or the content was blocked. A second provider must not be used to get around that. | Twilio 21610, Telnyx 40300, Vonage 1240 |
 | `request` | No | The request itself is wrong. | Any other 4xx |
 
-Providers differ in how precisely their errors map. Plivo documents no error codes, so only its 401 and 429 are classified and every other 4xx is `request`. Each provider page lists its codes. In code, `error.fallbackEligible` and `isFallbackEligible(category)` give the answer.
+Providers differ in how precisely their errors map. Plivo documents no error codes, so only its 401 and 429 are classified and every other 4xx is `request`. Each provider page lists its codes, and you can [look up one provider error code](/tools/sms-error-codes) to see whether it falls back. In code, `error.fallbackEligible` and `isFallbackEligible(category)` give the answer.
 
 Fallback never runs after an accepted or unknown outcome, or after `beforeSend` rejects. It skips adapters that cannot send the message's fields or sender type, but the first adapter must support them all.
 
