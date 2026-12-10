@@ -1,0 +1,830 @@
+---
+// SMS provider error code lookup. Every answer comes from the SDK's own
+// response interpreters (through _tools/error-codes.ts), run in the browser.
+//
+// Direction: the segment calculator's and webhook verifier's system (same
+// tokens, type and column).
+// - Reference: a decision record. The verdict first, then the facts behind it.
+// - Palette: the landing tokens; green-grey marks "falls back", the rust edge
+//   (--uni) marks "stops here".
+// - Type: DM Sans for prose, JetBrains Mono for codes, statuses and results.
+// - Layout: one column. The answer first, then the form, then the code tables.
+// - Avoiding: card grids, pill badges, gradient blobs, a hero illustration.
+import PageLayout from "blume/components/layout/PageLayout.astro";
+import data from "blume:data";
+
+import { EXAMPLES, KNOWN_CODES, PROVIDERS, STATUS_RULES, type LookupProvider } from "../_tools/error-codes";
+
+const { config } = data;
+const pageTitle = "SMS error code lookup: retry, fall back or stop";
+const pageDescription =
+  "Look up a Twilio, Telnyx, Plivo, Vonage, Bandwidth or Sinch SMS send error and see whether SMS SDK retries, falls back to another provider or stops.";
+
+const providers = Object.entries(PROVIDERS) as [LookupProvider, (typeof PROVIDERS)[LookupProvider]][];
+const fallsBack = new Set(["auth", "rate_limited", "sender", "account"]);
+const codesFor = (provider: LookupProvider) => KNOWN_CODES.filter((row) => row.provider === provider);
+const ruleFor = (provider: LookupProvider) => STATUS_RULES.find((rule) => rule.provider === provider)?.rule ?? "";
+
+// error-codes.test.ts type-checks this sample against the SDK source.
+const serverExample = `import { AllProvidersRejectedError, createSmsClient, HandoffUnknownError, ProviderRejectedError } from "@opencoredev/sms-sdk";
+import { telnyx } from "@opencoredev/sms-sdk/telnyx";
+import { twilio } from "@opencoredev/sms-sdk/twilio";
+
+const sms = createSmsClient({
+  adapters: [
+    twilio({
+      accountSid: process.env.TWILIO_ACCOUNT_SID ?? "",
+      authToken: process.env.TWILIO_AUTH_TOKEN ?? "",
+      from: "+15550100001",
+    }),
+    telnyx({ apiKey: process.env.TELNYX_API_KEY ?? "", from: "+15550100002" }),
+  ],
+  fallback: "on-known-rejection",
+});
+
+try {
+  await sms.send({ to: "+14155550123", body: "Your order shipped." });
+} catch (error) {
+  if (error instanceof ProviderRejectedError) {
+    // One adapter rejected and the chain stopped there, for example on Twilio 21610.
+    console.warn(error.providerName, error.category, error.provider?.code);
+  } else if (error instanceof AllProvidersRejectedError) {
+    // More than one adapter rejected: one ProviderRejectedError per adapter, in order.
+    for (const rejection of error.errors) console.warn(rejection.providerName, rejection.category);
+  } else if (error instanceof HandoffUnknownError) {
+    // A provider may have the message. Look it up before you send again.
+    console.warn("unknown outcome", error.reason);
+  }
+  throw error;
+}`;
+---
+
+<PageLayout
+  site={{ title: config.title, description: config.description }}
+  logo={config.logo}
+  banner={config.banner}
+  analytics={config.analytics}
+  navigation={data.navigation}
+  favicon={config.favicon}
+  appleIcon={config.appleIcon}
+  fontCssVars={data.fontCssVars}
+  themeMode="dark"
+  searchEnabled={config.search.enabled}
+  siteUrl={config.site}
+  ogEnabled={config.og.enabled}
+  page={{ title: pageTitle, description: pageDescription, route: "/tools/sms-error-codes" }}
+  lastModified="2026-12-10"
+>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500&family=JetBrains+Mono:wght@400&display=swap"
+  />
+
+  <main class="tool">
+    <div class="wrap">
+      <header class="intro">
+        <p class="kicker mono">Free tool · runs in your browser</p>
+        <h1>SMS error code lookup</h1>
+        <p class="lede">
+          Enter the HTTP status and error code a provider returned when you sent an SMS, and see what SMS SDK does next: retry the same provider, fall back to the next one, or stop. Only a reply that proves the provider didn't create the message can move to another provider. A timeout or a 5xx never does, because the first provider may already have the message.
+        </p>
+      </header>
+
+      <section class="calc" aria-labelledby="form-title">
+        <h2 id="form-title" class="sr-only">Lookup</h2>
+        <fieldset class="providers">
+          <legend class="field-label">Provider</legend>
+          <div class="examples">
+            {providers.map(([id, info], index) => (
+              <label class="choice">
+                <input type="radio" name="provider" value={id} checked={index === 0} data-provider />
+                <span>{info.name}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <div class="row">
+          <div class="field">
+            <label class="field-label" for="ec-status">HTTP status</label>
+            <input id="ec-status" class="input mono" type="number" inputmode="numeric" min="400" max="599" value="400" data-in="status" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="ec-code">Error code</label>
+            <input id="ec-code" class="input mono" type="text" spellcheck="false" autocomplete="off" placeholder="21610" data-in="code" />
+          </div>
+        </div>
+        <p class="method mono" data-out="hint">{PROVIDERS.twilio.codeHint}</p>
+
+        <div class="actions">
+          <button type="button" class="primary" data-action="lookup">Look up</button>
+          {EXAMPLES.map((example) => (
+            <button
+              type="button"
+              class="example mono"
+              data-example
+              data-provider-id={example.provider}
+              data-status={String(example.status)}
+              data-code={example.code}
+            >
+              {PROVIDERS[example.provider].name} {example.status}{example.code ? ` · ${example.code}` : ""}
+            </button>
+          ))}
+        </div>
+
+        <div class="result" aria-live="polite" data-out="result" hidden>
+          <p class="verdict mono" data-out="verdict"></p>
+          <ol class="checks" data-out="checks"></ol>
+        </div>
+        <p class="note">
+          Answered by the same function each SMS SDK adapter runs on a provider's error reply (<code>interpretTwilioResponse()</code> and the others) and by <code>isFallbackEligible()</code>, in this tab. The tool assumes the reply came from the provider itself, not from a proxy in front of it. It covers errors returned when you send. Delivery errors that arrive later in a status webhook are different; see below.
+        </p>
+      </section>
+
+      <article class="prose">
+        <h2>When SMS SDK falls back to another provider</h2>
+        <p>
+          With <code>fallback: "on-known-rejection"</code>, SMS SDK sends through the next adapter only when the first provider refused for a reason tied to that one account. Each rejection gets a category, and the category decides:
+        </p>
+        <div class="table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Category</th>
+                <th scope="col">Falls back</th>
+                <th scope="col">Why</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td class="mono">auth</td><td>Yes</td><td>The credentials are wrong for this account only.</td></tr>
+              <tr><td class="mono">rate_limited</td><td>Yes, after retries</td><td>This account is throttled. SMS SDK retries the same provider first: 2 requests per adapter by default, honoring <code>Retry-After</code> up to <code>retry.maxDelayMs</code>.</td></tr>
+              <tr><td class="mono">sender</td><td>Yes</td><td>This account's sender can't be used for this message.</td></tr>
+              <tr><td class="mono">account</td><td>Yes</td><td>Balance, trial limits, country permissions or a spend limit.</td></tr>
+              <tr><td class="mono">recipient</td><td>No</td><td>Another provider would refuse the number too.</td></tr>
+              <tr><td class="mono">compliance</td><td>Never</td><td>The recipient opted out or the content was blocked. A second provider must not be used to get around it.</td></tr>
+              <tr><td class="mono">request</td><td>No</td><td>The request itself is wrong. A 4xx whose code SMS SDK doesn't list lands here, unless its HTTP status decides (see each provider below).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          A timeout, a network error, a 5xx or a bare 429 from a proxy is an unknown outcome, not a rejection. The provider may have created the message, so SMS SDK throws <code>HandoffUnknownError</code> and neither retries nor falls back. <a class="u" href="/sending/idempotency">Avoid sending the same SMS twice</a> shows how to sort one out, and <a class="u" href="/sending/fallback-and-retries">SMS fallback and retries</a> covers the whole setup.
+        </p>
+
+        <h2>Every code SMS SDK recognizes</h2>
+        <p>
+          These are the provider error codes the adapters map to a category, with the provider's name for the code where <a class="u" href="https://github.com/opencoredev/sms-sdk/blob/main/packages/sms-sdk/PROVIDERS.md">the SDK's provider notes</a> record one. Twilio and Telnyx are mapped in detail. Plivo, Vonage, Bandwidth and Sinch are partial, so more of their rejections end up as <code>request</code> and don't fall back. The mapping is the same in npm's 0.1.1 and the next release.
+        </p>
+        {providers.map(([id, info]) => (
+          <section class="provider-codes" aria-labelledby={`codes-${id}`}>
+            <h3 id={`codes-${id}`}>{info.name}</h3>
+            <p class="rule">{ruleFor(id)}</p>
+            {codesFor(id).length > 0 ? (
+              <div class="table">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">Code</th>
+                      <th scope="col">Name</th>
+                      <th scope="col">Category</th>
+                      <th scope="col">Falls back</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {codesFor(id).map((row) => (
+                      <tr>
+                        <td class="mono">{row.code}</td>
+                        <td>{row.name ?? "Not recorded"}</td>
+                        <td class="mono">{row.category}</td>
+                        <td>{row.category === "compliance" ? "Never" : fallsBack.has(row.category) ? "Yes" : "No"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p class="rule">No error codes are mapped for {info.name}.</p>
+            )}
+          </section>
+        ))}
+
+        <h2>Delivery errors are a different question</h2>
+        <p>
+          Codes such as Twilio 30003, 30007 or 30034 arrive after the provider accepted the message, in a delivery status webhook. By then <code>send()</code> has already resolved, so fallback doesn't apply: SMS SDK turns the webhook into a <code>message.undelivered</code> event, or <code>message.filtered</code> for Twilio 30007. Sending it again through another provider is your decision, and it can text the person twice if the first message arrives late. <a class="u" href="/blog/sms-delivery-reports">SMS delivery reports</a> shows what to store from each status, and <a class="u" href="/blog/10dlc-registration-for-developers">10DLC for developers</a> covers 30034.
+        </p>
+
+        <h2>Handle the result in your code</h2>
+        <p>
+          Install SMS SDK with <code>npm install @opencoredev/sms-sdk</code>. Every rejection carries the same <code>category</code> and <code>fallbackEligible</code> this page shows, plus the provider's status and code in <code>error.provider</code>:
+        </p>
+        <pre class="code"><code>{serverExample}</code></pre>
+        <p>
+          The <a class="u" href="/reference/errors">errors reference</a> lists every error class, and each <a class="u" href="/providers/overview">provider guide</a> shows its adapter's setup.
+        </p>
+
+        <nav class="next" aria-label="Related pages">
+          <a class="u" href="/sending/fallback-and-retries">Fallback and retries</a>
+          <a class="u" href="/reference/errors">Errors reference</a>
+          <a class="u" href="/blog/sms-fallback-without-duplicate-texts">SMS fallback without double-texting</a>
+          <a class="u" href="/tools/sms-webhook-verifier">Webhook signature verifier</a>
+          <a class="u" href="/tools/sms-segment-calculator">SMS segment calculator</a>
+        </nav>
+      </article>
+    </div>
+  </main>
+</PageLayout>
+
+<style>
+  .tool {
+    --bg: #121110;
+    --surface: #181715;
+    --line: #262420;
+    --line-2: #34312c;
+    --text: #e9e6df;
+    --muted: #8f8c84;
+    --rule: #4a4741;
+    --ok: #a9c4a0;
+    --ok-bg: rgba(169, 196, 160, 0.12);
+    --uni: #e8957a;
+    --uni-bg: rgba(217, 119, 87, 0.18);
+    --focus: #e9e6df;
+    --sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, monospace;
+    background: var(--bg);
+    color: var(--text);
+    font: 400 16px/1.6 var(--sans);
+    min-height: 100vh;
+  }
+  /* Light mode: the landing page's paper palette. Text colors meet 4.5:1 on --bg and --surface. */
+  :global(:root[data-theme="light"]) .tool {
+    --bg: #f7f5f0;
+    --surface: #f1eee7;
+    --line: #e3dfd6;
+    --line-2: #d4cfc4;
+    --text: #1c1a17;
+    --muted: #6b6760;
+    --rule: #b9b3a8;
+    --ok: #3d6b33;
+    --ok-bg: rgba(61, 107, 51, 0.1);
+    --uni: #a8473b;
+    --uni-bg: rgba(196, 97, 63, 0.16);
+    --focus: #1c1a17;
+  }
+  .tool :is(h1, h2, p, button, label, legend, dt, td, th, a) {
+    font-family: var(--sans);
+  }
+  .tool :is(code, pre, .mono, textarea, input) {
+    font-family: var(--mono);
+  }
+  .tool a {
+    color: inherit;
+    text-decoration: none;
+  }
+  .wrap {
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 0 24px 96px;
+  }
+  .u {
+    text-decoration: underline !important;
+    text-decoration-color: var(--rule) !important;
+    text-underline-offset: 4px;
+    transition: text-decoration-color 0.15s;
+  }
+  .u:hover {
+    text-decoration-color: var(--text) !important;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .intro {
+    padding: 88px 0 32px;
+  }
+  .kicker {
+    margin: 0 0 14px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  h1 {
+    font-weight: 500;
+    font-size: 44px;
+    line-height: 1.1;
+    letter-spacing: -0.025em;
+    margin: 0 0 20px;
+    text-wrap: balance;
+  }
+  .lede {
+    font-size: 18px;
+    color: var(--muted);
+    margin: 0;
+    text-wrap: pretty;
+  }
+
+  .calc {
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface);
+    padding: 24px;
+    display: grid;
+    gap: 16px;
+  }
+  .providers {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  .field-label {
+    display: block;
+    font-size: 14px;
+    color: var(--muted);
+    margin-bottom: 8px;
+    padding: 0;
+  }
+  .method {
+    margin: 10px 0 0;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .field {
+    min-width: 0;
+  }
+  .field[hidden] {
+    display: none;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+  .row:has(> [data-field="extra"][hidden]) {
+    grid-template-columns: 1fr;
+  }
+  .input,
+  .body {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--line-2);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .body {
+    min-height: 104px;
+    resize: vertical;
+  }
+  .input:focus-visible,
+  .body:focus-visible,
+  .example:focus-visible,
+  .primary:focus-visible,
+  .choice:has(input:focus-visible),
+  .check input:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .examples {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .choice {
+    position: relative;
+    font-size: 14px;
+    border: 1px solid var(--line-2);
+    border-radius: 8px;
+    padding: 5px 13px;
+    cursor: pointer;
+    transition:
+      border-color 0.15s,
+      background-color 0.15s;
+  }
+  .choice input {
+    position: absolute;
+    opacity: 0;
+    inset: 0;
+    margin: 0;
+    cursor: pointer;
+  }
+  .choice:hover {
+    border-color: var(--rule);
+  }
+  .choice:has(input:checked) {
+    border-color: var(--text);
+    background: var(--bg);
+  }
+  .check {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    font-size: 14px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .check input {
+    margin: 4px 0 0;
+    accent-color: var(--text);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .primary,
+  .example {
+    font: inherit;
+    font-size: 14px;
+    border-radius: 8px;
+    padding: 7px 14px;
+    cursor: pointer;
+    transition:
+      border-color 0.15s,
+      background-color 0.15s,
+      opacity 0.15s;
+  }
+  .primary {
+    color: var(--bg);
+    background: var(--text);
+    border: 1px solid var(--text);
+  }
+  .primary:hover {
+    opacity: 0.88;
+  }
+  .example {
+    color: var(--text);
+    background: transparent;
+    border: 1px solid var(--line-2);
+  }
+  .example:hover {
+    border-color: var(--rule);
+    background: var(--bg);
+  }
+  .primary:active,
+  .example:active {
+    transform: scale(0.97);
+  }
+
+  .result {
+    border-top: 1px solid var(--line);
+    padding-top: 18px;
+  }
+  .result[hidden] {
+    display: none;
+  }
+  .verdict {
+    margin: 0 0 12px;
+    font-size: 20px;
+  }
+  .verdict.pass {
+    color: var(--ok);
+  }
+  .verdict.fail {
+    color: var(--uni);
+  }
+  .checks {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+  .checks :global(li) {
+    border: 1px solid var(--line);
+    border-left-width: 3px;
+    border-radius: 10px;
+    background: var(--bg);
+    padding: 10px 14px 12px;
+  }
+  .checks :global(li.pass) {
+    border-left-color: var(--ok);
+  }
+  .checks :global(li.fail) {
+    border-left-color: var(--uni);
+    background: var(--uni-bg);
+  }
+  .checks :global(.check-head) {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .checks :global(.check-text) {
+    display: block;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .note {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .note code {
+    font-size: 12px;
+  }
+
+  .prose {
+    padding-top: 24px;
+  }
+  .prose h2 {
+    font-weight: 500;
+    font-size: 26px;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+    margin: 48px 0 12px;
+  }
+  .prose p {
+    margin: 0 0 16px;
+    color: var(--text);
+    text-wrap: pretty;
+  }
+  .prose strong {
+    font-weight: 500;
+  }
+  .prose code {
+    font-size: 0.88em;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+  }
+  .table {
+    overflow-x: auto;
+    margin: 0 0 16px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  table {
+    width: 100%;
+    margin: 0;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  th,
+  td {
+    text-align: left;
+    vertical-align: top;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  td.mono {
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+  }
+  th {
+    font-weight: 500;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .code {
+    margin: 0 0 16px;
+    padding: 16px 18px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    overflow-x: auto;
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
+  .prose .code code {
+    padding: 0;
+    border: 0;
+    background: none;
+    font-size: inherit;
+  }
+  .next {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 28px;
+    margin-top: 40px;
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
+    font-size: 15px;
+  }
+
+  @media (max-width: 720px) {
+    .intro {
+      padding: 56px 0 24px;
+    }
+    h1 {
+      font-size: 32px;
+    }
+    .lede {
+      font-size: 16px;
+    }
+    .calc {
+      padding: 16px;
+    }
+    .row {
+      grid-template-columns: 1fr;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .example,
+    .primary,
+    .choice,
+    .u {
+      transition: none;
+    }
+    .example:active,
+    .primary:active {
+      transform: none;
+    }
+  }
+
+  .provider-codes h3 {
+    font-weight: 500;
+    font-size: 19px;
+    margin: 32px 0 8px;
+  }
+  .rule {
+    margin: 0 0 12px !important;
+    font-size: 14px;
+    color: var(--muted) !important;
+  }
+  .input:disabled {
+    opacity: 0.5;
+  }
+  .actions .example {
+    font-size: 12.5px;
+  }
+</style>
+
+<script>
+  import { lookup, PROVIDERS, type LookupProvider, type LookupResult } from "../_tools/error-codes";
+
+  const CATEGORY_TEXT: Record<string, string> = {
+    auth: "The provider refused this account's credentials.",
+    rate_limited: "The provider proved it throttled this account and didn't create the message.",
+    sender: "This account's sender can't be used for this message.",
+    account: "Something on this account blocks the send: balance, trial limits, country permissions or a spend limit.",
+    recipient: "The number is invalid or unreachable. Another provider would refuse it too.",
+    compliance: "The recipient opted out or the content was blocked.",
+    request: "The request itself was refused, or SMS SDK doesn't list this code for the provider.",
+  };
+
+  const describe = (result: Exclude<LookupResult, { kind: "invalid" }>, provider: LookupProvider) => {
+    const name = PROVIDERS[provider].name;
+    if (result.kind === "unknown") {
+      return {
+        verdict: "Unknown outcome: no retry, no fallback",
+        ok: false,
+        checks: [
+          {
+            label: "outcome",
+            state: result.reason,
+            text:
+              (result.reason === "unexpected_status"
+                ? "A 429 counts as a rate limit only when it carries the provider's documented rate-limit error. "
+                : "") + `${name} may have created the message, so SMS SDK can't prove that sending again is safe.`,
+          },
+          {
+            label: "send() throws",
+            state: "HandoffUnknownError",
+            text: "Look the message up with the provider, or keep the same idempotency key, before you send again.",
+          },
+        ],
+      };
+    }
+    const fallback =
+      result.category === "compliance"
+        ? "Never falls back. Add the number to your suppression list."
+        : result.fallsBack
+          ? 'With fallback: "on-known-rejection", the next adapter sends the message.'
+          : "The chain stops here. Fix the cause before sending again.";
+    return {
+      verdict: result.fallsBack ? "Rejected: falls back to the next provider" : "Rejected: stops here",
+      ok: result.fallsBack,
+      checks: [
+        {
+          label: "category",
+          state: result.category,
+          text:
+            CATEGORY_TEXT[result.category] +
+            (PROVIDERS[provider].usesCode && !result.knownCode && result.category !== "request"
+              ? " The HTTP status decided this, not the code."
+              : ""),
+        },
+        {
+          label: "same provider",
+          state: result.category === "rate_limited" ? "retried" : "not retried",
+          text:
+            result.category === "rate_limited"
+              ? "SMS SDK retries this provider first: 2 requests per adapter by default, waiting for Retry-After when it fits within retry.maxDelayMs."
+              : "Only a proven rate limit is retried on the same provider.",
+        },
+        { label: "fallback", state: result.fallsBack ? "yes" : "no", text: fallback },
+        {
+          label: "send() throws",
+          state: result.thrown,
+          text: "When this is the send's only rejection, send() throws it directly. When an earlier adapter already fell back to this one, send() throws AllProvidersRejectedError with one entry per adapter.",
+        },
+      ],
+    };
+  };
+
+  const setupLookup = () => {
+    const root = document.querySelector<HTMLElement>(".calc");
+    if (!root) return;
+    const field = (name: string) => root.querySelector<HTMLInputElement>(`[data-in="${name}"]`);
+    const out = (name: string) => root.querySelector<HTMLElement>(`[data-out="${name}"]`);
+    const provider = () =>
+      (root.querySelector<HTMLInputElement>("[data-provider]:checked")?.value ?? "twilio") as LookupProvider;
+
+    const hideResult = () => {
+      const box = out("result");
+      if (box) box.hidden = true;
+    };
+
+    const showProvider = () => {
+      const info = PROVIDERS[provider()];
+      const hint = out("hint");
+      if (hint) hint.textContent = info.codeHint;
+      const code = field("code");
+      if (code) code.disabled = !info.usesCode;
+      hideResult();
+    };
+
+    const run = () => {
+      const chosen = provider();
+      const result = lookup({
+        provider: chosen,
+        status: Number(field("status")?.value ?? ""),
+        code: PROVIDERS[chosen].usesCode ? (field("code")?.value ?? "") : "",
+      });
+      const verdict = out("verdict");
+      const checks = out("checks");
+      const box = out("result");
+      if (!verdict || !checks || !box) return;
+      if (result.kind === "invalid") {
+        verdict.textContent = result.message;
+        verdict.className = "verdict mono fail";
+        checks.replaceChildren();
+        box.hidden = false;
+        return;
+      }
+      const view = describe(result, chosen);
+      verdict.textContent = view.verdict;
+      verdict.className = `verdict mono ${view.ok ? "pass" : "fail"}`;
+      checks.replaceChildren(
+        ...view.checks.map((check) => {
+          const item = document.createElement("li");
+          const head = document.createElement("span");
+          head.className = "check-head";
+          const label = document.createElement("span");
+          label.textContent = check.label;
+          const state = document.createElement("span");
+          state.textContent = check.state;
+          head.append(label, state);
+          const text = document.createElement("span");
+          text.className = "check-text";
+          text.textContent = check.text;
+          item.append(head, text);
+          return item;
+        }),
+      );
+      box.hidden = false;
+    };
+
+    root.querySelectorAll<HTMLInputElement>("[data-provider]").forEach((input) => input.addEventListener("change", showProvider));
+    root.querySelectorAll("[data-in]").forEach((input) => input.addEventListener("input", hideResult));
+    root.querySelector('[data-action="lookup"]')?.addEventListener("click", run);
+    root.querySelectorAll<HTMLInputElement>("[data-in]").forEach((input) =>
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") run();
+      }),
+    );
+    root.querySelectorAll<HTMLButtonElement>("[data-example]").forEach((button) =>
+      button.addEventListener("click", () => {
+        const radio = root.querySelector<HTMLInputElement>(`[data-provider][value="${button.dataset.providerId}"]`);
+        if (radio) radio.checked = true;
+        showProvider();
+        const status = field("status");
+        const code = field("code");
+        if (status) status.value = button.dataset.status ?? "400";
+        if (code) code.value = button.dataset.code ?? "";
+        run();
+      }),
+    );
+    showProvider();
+  };
+
+  // ClientRouter swaps pages without a full load, so run setup on every page view.
+  document.addEventListener("astro:page-load", setupLookup);
+</script>
