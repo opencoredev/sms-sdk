@@ -223,11 +223,13 @@ Sending uses `POST https://messaging.bandwidth.com/api/v2/users/{userId}/message
 
 ## Sinch: partial
 
-Sources: [SMS API overview](https://developers.sinch.com/docs/sms/api-reference/sms/overview), [batch request](https://developers.sinch.com/docs/sms/api-reference/sms/batches/send), and [delivery reports](https://developers.sinch.com/docs/sms/api-reference/sms/webhooks/deliveryreport).
+Sources: [SMS API reference](https://developers.sinch.com/docs/sms/api-reference), [batch request](https://developers.sinch.com/docs/sms/api-reference/sms/batches/sendsms), and [delivery reports](https://developers.sinch.com/docs/sms/api-reference/sms/webhooks/deliveryreport) (checked 2026-12-11).
+
+Availability: Sinch's standalone SMS REST API reached end of sale on 15 April 2026 and is no longer available to new customers ([SMS API reference](https://developers.sinch.com/docs/sms/api-reference), checked 2026-12-11). This adapter works only for existing Sinch SMS REST API accounts; new Sinch SMS integrations must use the SMS channel of the Conversation API, which this SDK does not include.
 
 Sending uses `POST https://sms.api.sinch.com/xms/v1/{servicePlanId}/batches` with a Bearer token, `from`, one-item `to`, and `body`. Batch IDs are returned as queued sends. Sinch callbacks are normalized for inbound SMS and recipient delivery reports. Bare 429 responses remain unknown.
 
-Callback authentication ([callbacks](https://developers.sinch.com/docs/sms/api-reference/sms/tag/Webhooks/)): Sinch provisions Basic credentials or OAuth 2.0 on the callback URL, and configures HMAC through your account manager. The parser requires `credentials`, either `{ kind: "basic", username, password }` (documented) or `{ kind: "hmac", webhookSecret }`. The SMS docs do not publish the HMAC format. The adapter uses the scheme Sinch documents for the Conversation API: base64 HMAC-SHA256 of `body.nonce.timestamp`, read from `x-sinch-webhook-signature`, `x-sinch-webhook-signature-nonce`, and `x-sinch-webhook-signature-timestamp`, with a 300-second timestamp tolerance. Confirm this format with Sinch before relying on HMAC. OAuth 2.0 callbacks are not supported.
+Callback authentication ([callbacks](https://developers.sinch.com/docs/sms/api-reference/sms/webhooks)): Sinch provisions Basic credentials or OAuth 2.0 on the callback URL, and configures HMAC through your account manager. The parser requires `credentials`, either `{ kind: "basic", username, password }` (documented) or `{ kind: "hmac", webhookSecret }`. The SMS docs do not publish the HMAC format. The adapter uses the scheme Sinch documents for the Conversation API: base64 HMAC-SHA256 of `body.nonce.timestamp`, read from `x-sinch-webhook-signature`, `x-sinch-webhook-signature-nonce`, and `x-sinch-webhook-signature-timestamp`, with a 300-second timestamp tolerance. Confirm this format with Sinch before relying on HMAC. OAuth 2.0 callbacks are not supported.
 
 ## Message lookup
 

@@ -1,7 +1,7 @@
 /**
  * Sinch SMS REST API adapter (`POST /xms/v1/{servicePlanId}/batches`).
  *
- * @see https://developers.sinch.com/docs/sms/api-reference/sms/batches/send
+ * @see https://developers.sinch.com/docs/sms/api-reference/sms/batches/sendsms
  * @packageDocumentation
  */
 
@@ -70,6 +70,7 @@ export const SINCH_CAPABILITIES: SmsCapabilities = freezeCapabilities({
 
 /** Notes explaining why Sinch is marked `partial`. */
 export const SINCH_SUPPORT_NOTES: readonly string[] = Object.freeze([
+  "Sinch's standalone SMS REST API reached end of sale on 15 April 2026 and is no longer available to new customers; this adapter requires an existing Sinch SMS REST API account (new integrations must use Sinch's Conversation API).",
   "Sinch documents Basic and OAuth 2.0 callback authentication for SMS and sets up HMAC through your account manager without publishing its format. The webhook parser requires Basic credentials or an HMAC secret; OAuth 2.0 callbacks are not supported.",
   "Sinch reports are per-recipient and can be retried or reordered; deduplicate using the batch, recipient, and status key.",
 ]);
