@@ -54,7 +54,7 @@ To change provider, replace `telnyx(...)` with another adapter. The `send()` cal
 - [Plivo](/providers/plivo): Message API. Partial: Plivo does not document its error body, so most rejections cannot be classified.
 - [Vonage](/providers/vonage): Messages API, SMS channel. Partial: error classification is inferred, and there are no short codes or MMS.
 - [Bandwidth](/providers/bandwidth): Messaging API v2 (SMS and MMS). Partial: most rejections cannot be classified.
-- [Sinch](/providers/sinch): SMS API. Partial: no MMS, and most rejections cannot be classified. Sinch stopped selling this API to new customers on 15 April 2026, so the adapter needs an existing account.
+- [Sinch](/providers/sinch): SMS API. Partial: no MMS, and most rejections cannot be classified. Sinch stopped selling this API to new customers on 15 April 2026 and requires its Conversation API for new integrations, so the adapter is for existing integrations only.
 
 [Choose a provider](/providers/overview) compares what each one supports.
 

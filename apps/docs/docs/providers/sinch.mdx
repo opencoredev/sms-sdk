@@ -7,8 +7,8 @@ sidebar:
 
 The `sinch()` adapter sends and schedules SMS through the Sinch SMS REST API and parses Sinch delivery reports and inbound messages. To compare it with other providers, see [Choose a provider](/providers/overview).
 
-:::warning[For existing Sinch SMS API accounts]
-Sinch's standalone SMS REST API, which this adapter calls, reached end of sale on 15 April 2026 and is no longer available to new customers. Sinch now points new SMS integrations to the SMS channel of its Conversation API, which SMS SDK has no adapter for. Use `sinch()` if your account already has SMS REST API access. Source: [Sinch SMS API reference](https://developers.sinch.com/docs/sms/api-reference), checked 2026-12-11.
+:::warning[For existing Sinch SMS REST API integrations]
+Sinch's standalone SMS REST API, which this adapter calls, reached end of sale on 15 April 2026 and is no longer available to new customers. Use `sinch()` to maintain an existing standalone SMS REST API integration. Sinch requires the Conversation API's SMS channel for new integrations. SMS SDK has no Conversation API adapter. Source: [Sinch SMS API reference](https://developers.sinch.com/docs/sms/api-reference), checked 2026-12-11.
 :::
 
 ## Support status

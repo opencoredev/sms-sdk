@@ -39,7 +39,7 @@ Prices change and depend on country, number type, and volume, so this post doesn
 | Plivo | Message API v1 | HMAC-SHA256 (V2) with your Auth Token. The body isn't signed and there's no timestamp. | No scheduled sends. Plivo doesn't document its error bodies, so fewer rejections are recognized. | [Partial](/providers/plivo) |
 | Vonage | Messages API v1 | JWT (HS256) signed with your signature secret | No MMS or short codes. Basic auth gets no webhooks, so use JWT. | [Partial](/providers/vonage) |
 | Bandwidth | Messaging API v2 | Not signed. Checked with Basic credentials you set on the application. | Supports SMS and MMS. No per-message webhook URL or scheduled sends. | [Partial](/providers/bandwidth) |
-| Sinch | SMS API (`/xms/v1`) | Basic credentials, or HMAC configured through your account manager | Needs an existing SMS REST API account: Sinch stopped selling that API to new customers on 15 April 2026. No MMS. Ask for delivery reports per message to get status webhooks. | [Partial](/providers/sinch) |
+| Sinch | SMS API (`/xms/v1`) | Basic credentials, or HMAC configured through your account manager | Only for an existing SMS REST API integration: Sinch stopped selling that API to new customers on 15 April 2026. No MMS. Ask for delivery reports per message to get status webhooks. | [Partial](/providers/sinch) |
 
 "Partial" means SMS SDK's adapter passes the same contract tests as the others, but some of the provider's behavior couldn't be confirmed from its official documentation. In practice, fewer rejections are recognized, so automatic fallback triggers less often. Each provider page lists the gaps, and [Choose a provider](/providers/overview) has the full capability and sender tables.
 
