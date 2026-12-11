@@ -5,7 +5,7 @@ sidebar:
 description: "SMS SDK is an open-source TypeScript SDK for sending and receiving text messages through Twilio, Telnyx, Plivo, Vonage, Bandwidth, or Sinch with one typed API."
 ---
 
-SMS SDK (`@opencoredev/sms-sdk`) sends transactional SMS through six providers with one TypeScript API, and turns their delivery and inbound webhooks into one event shape.
+SMS SDK (`@opencoredev/sms-sdk`) sends transactional SMS through six providers with one TypeScript API, and turns their delivery and inbound webhooks into one event shape. Install it with `npm install @opencoredev/sms-sdk`. It is MIT-licensed, has no runtime dependencies, runs on Node.js 20 or later, and charges nothing per message: you bring your own provider account, and the provider bills you for usage.
 
 - New here? Send a message in the [Quick start](/getting-started/quick-start).
 - Already on the Twilio SDK? Read [Migrate from the Twilio SDK](/migration/migrate-from-twilio).
@@ -54,7 +54,7 @@ To change provider, replace `telnyx(...)` with another adapter. The `send()` cal
 - [Plivo](/providers/plivo): Message API. Partial: Plivo does not document its error body, so most rejections cannot be classified.
 - [Vonage](/providers/vonage): Messages API, SMS channel. Partial: error classification is inferred, and there are no short codes or MMS.
 - [Bandwidth](/providers/bandwidth): Messaging API v2 (SMS and MMS). Partial: most rejections cannot be classified.
-- [Sinch](/providers/sinch): SMS API. Partial: no MMS, and most rejections cannot be classified.
+- [Sinch](/providers/sinch): SMS API. Partial: no MMS, and most rejections cannot be classified. Sinch stopped selling this API to new customers on 15 April 2026, so the adapter needs an existing account.
 
 [Choose a provider](/providers/overview) compares what each one supports.
 
@@ -69,7 +69,7 @@ SMS SDK is a transport library for your server. It does not include:
 
 ## When to use the provider's own SDK instead
 
-Use the provider's SDK when you need more than SMS: voice, verification, number lookup, number purchasing, account management, or Twilio Content Templates. It also types a new API parameter the day it ships, where SMS SDK passes it through `providerOptions.<provider>.extra` unvalidated until a release adds it. Provider SDKs have years of production use; SMS SDK is at 0.1.0.
+Use the provider's SDK when you need more than SMS: voice, verification, number lookup, number purchasing, account management, or Twilio Content Templates. It also types a new API parameter the day it ships, where SMS SDK passes it through `providerOptions.<provider>.extra` unvalidated until a release adds it. Provider SDKs have years of production use; the current npm release of SMS SDK is 0.1.1 (checked 2026-12-11).
 
 Use SMS SDK when you only send and receive SMS, may change or add providers, and want timeouts and duplicate risks handled for you. It has no runtime dependencies.
 

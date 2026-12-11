@@ -16,7 +16,7 @@ To send real messages through a provider adapter you need your own account with 
 | You already have an account and registered senders somewhere | That provider |
 | You need MMS | [Twilio](/providers/twilio), [Telnyx](/providers/telnyx), [Plivo](/providers/plivo), or [Bandwidth](/providers/bandwidth) (0.2.0+) |
 | You need short codes | Twilio, Telnyx, Plivo, [Bandwidth](/providers/bandwidth), or [Sinch](/providers/sinch) |
-| You need scheduled sends from any sender | Telnyx or Sinch |
+| You need scheduled sends from any sender | Telnyx, or Sinch on an existing SMS REST API account |
 | You need scheduling from a Twilio Messaging Service | Twilio |
 | You want fallback to trigger on exactly the right errors | Twilio or Telnyx. Their error codes are fully documented. |
 | You use the Vonage Messages API | [Vonage](/providers/vonage), with JWT auth if you need webhooks |
@@ -31,7 +31,7 @@ To send real messages through a provider adapter you need your own account with 
 | [Plivo](/providers/plivo) | Message API v1 | Partial | Plivo does not document its error body, so 4xx responses other than 401 and 429 are `request` and never fall back. |
 | [Vonage](/providers/vonage) | Messages API v1, channel `sms` | Partial | Error classification is inferred. No short codes, no MMS. Basic auth gets no webhooks. |
 | [Bandwidth](/providers/bandwidth) | Messaging API v2 | Partial | Callbacks are unsigned and checked with Basic credentials. Errors classified by HTTP status; a 429 counts as a rate limit only with a Bandwidth error body. |
-| [Sinch](/providers/sinch) | SMS API (`/xms/v1`) | Partial | No MMS. HMAC callback format is unpublished; Basic is the documented option. Few error codes classified. |
+| [Sinch](/providers/sinch) | SMS API (`/xms/v1`) | Partial | Closed to new Sinch customers since 15 April 2026, so it needs an existing SMS REST API account. No MMS. HMAC callback format is unpublished; Basic is the documented option. Few error codes classified. |
 
 Supported adapters build requests, responses, error mapping, and webhooks from official documentation and pass the adapter contract tests. Partial adapters pass the same tests, but some provider behavior could not be confirmed from official documentation. Each provider page lists the gaps. Read the status at runtime from `adapter.support` or `sms.capabilities()`.
 
