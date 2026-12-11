@@ -1,9 +1,15 @@
 ---
-title: "Sinch"
-description: "Send and schedule SMS through the Sinch SMS API with the SMS SDK sinch() adapter, and receive delivery reports and inbound messages with Basic or HMAC callback authentication."
+title: "Sinch SMS API in Node.js 20+ and TypeScript"
+description: "The Sinch SMS API sends a text with a POST to /xms/v1/{service_plan_id}/batches and a Bearer API token. It has been closed to new customers since April 2026."
+sidebar:
+  label: "Sinch"
 ---
 
 The `sinch()` adapter sends and schedules SMS through the Sinch SMS REST API and parses Sinch delivery reports and inbound messages. To compare it with other providers, see [Choose a provider](/providers/overview).
+
+:::warning[For existing Sinch SMS REST API integrations]
+Sinch's standalone SMS REST API, which this adapter calls, reached end of sale on 15 April 2026 and is no longer available to new customers. Use `sinch()` to maintain an existing standalone SMS REST API integration. Sinch requires the Conversation API's SMS channel for new integrations. SMS SDK has no Conversation API adapter. Source: [Sinch SMS API reference](https://developers.sinch.com/docs/sms/api-reference), checked 2026-12-11.
+:::
 
 ## Support status
 
@@ -27,7 +33,7 @@ npm install @opencoredev/sms-sdk
 | `SINCH_API_TOKEN` | Yes | API token, sent as a Bearer token. |
 | `SINCH_FROM` | No | Default sender. |
 
-The adapter reads no environment variables itself. The examples and the [doctor CLI](/reference/doctor-cli) use these names.
+The adapter reads no environment variables itself. The examples and the [doctor CLI](/reference/doctor-cli) use these names. Sinch shows the service plan ID and the API token in the Sinch Build Dashboard under SMS > APIs > REST configuration ([Sinch Node.js guide](https://developers.sinch.com/docs/sms/getting-started/node/send-sms)).
 
 ```ts
 import { createSmsClient } from "@opencoredev/sms-sdk";
@@ -47,7 +53,7 @@ const result = await sms.send({ to: "+14155550123", body: "Your order has shippe
 console.log(result.providerId); // the Sinch batch ID
 ```
 
-The adapter sends `POST /xms/v1/{servicePlanId}/batches`. `providerId` is the batch ID, and delivery reports refer to the same ID. `sinch()` throws `ConfigurationError` when `servicePlanId` or `apiToken` is empty. `baseUrl` (default `https://sms.api.sinch.com`) and `fetch` are optional.
+The adapter sends `POST /xms/v1/{servicePlanId}/batches`. `providerId` is the batch ID, and delivery reports refer to the same ID. `sinch()` throws `ConfigurationError` when `servicePlanId` or `apiToken` is empty. `baseUrl` (default `https://sms.api.sinch.com`) and `fetch` are optional. Sinch hosts the API by region, so if your account is in another region, set `baseUrl` to that region's host: `https://eu.sms.api.sinch.com`, `https://au.sms.api.sinch.com`, `https://br.sms.api.sinch.com`, or `https://ca.sms.api.sinch.com`.
 
 ## Senders
 
@@ -164,6 +170,7 @@ The current npm version, 0.1.1, doesn't have `sms.getMessage()` yet. It ships in
 
 ## Limitations
 
+- New Sinch customers can't get the standalone SMS REST API (end of sale 15 April 2026), and SMS SDK has no Conversation API adapter.
 - No MMS. Use Twilio, Telnyx, Plivo, or Bandwidth (from 0.2.0).
 - OAuth 2.0 callback authentication is not supported.
 - The HMAC callback format is unconfirmed for SMS. Prefer Basic credentials.
@@ -185,8 +192,8 @@ The current npm version, 0.1.1, doesn't have `sms.getMessage()` yet. It ships in
 
 ## Official documentation
 
-- [SMS API overview](https://developers.sinch.com/docs/sms/api-reference/sms/overview)
-- [Send a batch](https://developers.sinch.com/docs/sms/api-reference/sms/batches/send)
+- [SMS API reference](https://developers.sinch.com/docs/sms/api-reference)
+- [Send a batch](https://developers.sinch.com/docs/sms/api-reference/sms/batches/sendsms)
 - [Callbacks and authentication](https://developers.sinch.com/docs/sms/api-reference/sms/tag/Webhooks/)
 
 ## Next steps
