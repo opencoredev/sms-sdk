@@ -29,6 +29,11 @@ describe("Sinch adapter", () => {
     expect(() => sinch(options)).toThrow(ConfigurationError);
   });
 
+  test("notes standalone SMS REST API end of sale in support.notes", () => {
+    const adapter = sinch({ servicePlanId: "x", apiToken: "y" });
+    expect(adapter.support.notes.some((note) => /end of sale/i.test(note) && note.includes("15 April 2026") && /existing/i.test(note))).toBe(true);
+  });
+
   test("does not claim a bare rate limit is safe to retry", () => {
     expect(interpretSinchResponse(429, "", new Headers())).toMatchObject({ kind: "unknown", reason: "unexpected_status" });
   });
