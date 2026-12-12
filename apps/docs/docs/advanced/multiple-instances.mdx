@@ -153,7 +153,7 @@ if (rows.length > 0) {
 }
 ```
 
-No store removes this step. None of the supported providers deduplicates SMS sends by key, so only the provider can settle an outcome lost in a crash or timeout.
+No store removes this step. SMS SDK sends no provider-side idempotency key (Telnyx documents an optional `Idempotency-Key` header, but the `telnyx()` adapter doesn't send it), so only the provider can settle an outcome lost in a crash or timeout.
 
 ## What stays per process
 
