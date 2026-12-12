@@ -10,7 +10,7 @@ A retried job should not text the customer twice. Give each message an `idempote
 **When a provider request times out**, don't send again with a fresh request: the provider may already have the message. Retry with the same `idempotencyKey` and the client's store decides. If the first send was accepted, the retry returns that result without a request. If its outcome is unknown, because of a timeout, a dropped connection, or a 5xx, the retry throws `HandoffUnknownError` and sends nothing until you [check with the provider](#reconcile-an-unknown-outcome). While the record is stored, the same key makes a new request only after a rejection: one the provider sent back, or one from your `beforeSend` check before any request went out.
 
 :::warning[Exactly once is not possible]
-None of the supported providers deduplicates SMS sends, so no client can promise exactly-once delivery. If a process crashes or a request times out after the provider received it, nobody knows whether it went out. The SDK records that and refuses to resend, and you check with the provider by hand.
+SMS SDK sends no provider-side idempotency key, so it can't promise exactly-once delivery. Telnyx documents an optional `Idempotency-Key` header on its send endpoint, but the `telnyx()` adapter doesn't send it. If a process crashes or a request times out after the provider received the message, nobody knows whether it went out. The SDK records that and refuses to resend, and you check with the provider by hand.
 :::
 
 The short version:
@@ -110,7 +110,7 @@ Only with the same `idempotencyKey`, the same message, and a store that still ho
 
 ### Does Twilio or Telnyx deduplicate repeated sends?
 
-No. None of the six supported providers deduplicates SMS sends, so the client has to remember what it sent.
+Twilio doesn't: its Message resource documents no idempotency key. Telnyx documents an optional `Idempotency-Key` header on its send endpoint that replays a successful response for up to 24 hours ([send a message](https://developers.telnyx.com/api-reference/messages/send-a-message), checked 2026-12-12), but the `telnyx()` adapter doesn't send it. With SMS SDK, the client has to remember what it sent.
 
 ### Do batch sends use the same keys?
 

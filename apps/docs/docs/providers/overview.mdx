@@ -35,7 +35,7 @@ To send real messages through a provider adapter you need your own account with 
 
 Supported adapters build requests, responses, error mapping, and webhooks from official documentation and pass the adapter contract tests. Partial adapters pass the same tests, but some provider behavior could not be confirmed from official documentation. Each provider page lists the gaps. Read the status at runtime from `adapter.support` or `sms.capabilities()`.
 
-None of the providers documents send idempotency for SMS, so no adapter has native idempotency. See [Prevent duplicate sends](/sending/idempotency).
+No adapter has native idempotency: `nativeIdempotency` is `false` for all six. Telnyx documents an optional `Idempotency-Key` header on its send endpoint (checked 2026-12-12), but the `telnyx()` adapter doesn't send it. See [Prevent duplicate sends](/sending/idempotency).
 
 ## Capabilities
 
