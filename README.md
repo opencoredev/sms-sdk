@@ -68,6 +68,7 @@ No provider account yet? Swap in `memory()` from `@opencoredev/sms-sdk/testing`.
 | [Vonage](https://www.sms-sdk.com/providers/vonage) | partial | no | no | HS256 JWT |
 | [Bandwidth](https://www.sms-sdk.com/providers/bandwidth) | partial | yes | no | Basic credentials |
 | [Sinch](https://www.sms-sdk.com/providers/sinch) | partial | no | yes | Basic or HMAC |
+| [SMSBoosting](https://www.sms-sdk.com/providers/smsboosting) | partial | no | no | none (status/history polling) |
 
 Partial means part of the provider's behavior is undocumented, so fewer rejections can be recognized for fallback. The Sinch adapter targets Sinch's standalone SMS REST API, which reached end of sale on 15 April 2026 and needs an existing Sinch SMS REST API account ([Sinch SMS API reference](https://developers.sinch.com/docs/sms/api-reference)); new Sinch SMS integrations must use the Conversation API, which this SDK does not include. [`PROVIDERS.md`](packages/sms-sdk/PROVIDERS.md) lists every provider fact the SDK relies on, its source, and what could not be confirmed. [Choose a provider](https://www.sms-sdk.com/providers/overview) has the full capability matrix.
 
