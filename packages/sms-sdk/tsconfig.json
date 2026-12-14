@@ -37,6 +37,9 @@
       "@opencoredev/sms-sdk/sinch": [
         "./src/providers/sinch.ts"
       ],
+      "@opencoredev/sms-sdk/smsboosting": [
+        "./src/providers/smsboosting.ts"
+      ],
       "@opencoredev/sms-sdk/webhooks": [
         "./src/webhooks/index.ts"
       ],
