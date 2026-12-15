@@ -149,7 +149,7 @@ The provider answered and proved it did not create the message. Sending the same
 | `compliance` | Never | The recipient opted out, or the content was blocked | Add the number to your suppression list. Never route around it. |
 | `request` | No | Any other 4xx | Inspect `error.provider` and fix the request. |
 
-`isFallbackEligible(category)` returns the "Falls back" column. Per-provider code mappings are on each [provider page](/providers/overview).
+`isFallbackEligible(category)` returns the "Falls back" column. Per-provider code mappings are on each [provider page](/providers/overview). To check one HTTP status and error code, use the [SMS error code lookup](/tools/sms-error-codes).
 
 ### `ProviderAuthError`
 
