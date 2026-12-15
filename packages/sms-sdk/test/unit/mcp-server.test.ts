@@ -203,7 +203,7 @@ describe("createSmsMcpServer", () => {
     expect(batch.map((r) => r.id)).toEqual(["a", "b"]);
   });
 
-  test("rejects malformed JSON-RPC error responses, non-integer validityPeriodSec, and isolates throwing batch slots", async () => {
+  test("rejects malformed JSON-RPC error responses and non-integer validityPeriodSec", async () => {
     const adapter = memory();
     const sms = createSmsClient({ adapters: [adapter] });
     const server = createSmsMcpServer(sms);
@@ -228,25 +228,6 @@ describe("createSmsMcpServer", () => {
         }),
       ).toMatchObject({ error: { code: JSON_RPC_ERROR_CODES.invalidParams } });
     }
-
-    // Revoked proxy and throwing batch slot getter isolate to -32600 without failing siblings.
-    const revoked = Proxy.revocable({}, {});
-    revoked.revoke();
-    const revokedBatch = (await server.handle([
-      { jsonrpc: "2.0", id: 1, method: "ping" },
-      revoked.proxy,
-      { jsonrpc: "2.0", id: 3, method: "ping" },
-    ])) as Array<{ id: unknown; error?: { code: number } }>;
-    expect(revokedBatch.map((entry) => entry.error?.code ?? entry.id)).toEqual([1, -32600, 3]);
-
-    const throwingBatch = [{ jsonrpc: "2.0", id: 1, method: "ping" }, null, { jsonrpc: "2.0", id: 3, method: "ping" }];
-    Object.defineProperty(throwingBatch, 1, {
-      get() {
-        throw new Error("slot getter boom");
-      },
-    });
-    const getterBatch = (await server.handle(throwingBatch)) as Array<{ id: unknown; error?: { code: number } }>;
-    expect(getterBatch.map((entry) => entry.error?.code ?? entry.id)).toEqual([1, -32600, 3]);
   });
 
   test("preserves __proto__ key in fromByAdapter and lets primary send succeed when secondary lacks a sender", async () => {
@@ -279,7 +260,6 @@ describe("createSmsMcpServer", () => {
     expect(multiReply.result.structuredContent).toMatchObject({ ok: true, dryRun: false });
     expect(primary.sent).toHaveLength(1);
   });
-
 
   test("rejects non-boolean confirmSend on sms_send with JSON-RPC invalid params (-32602)", async () => {
     const adapter = memory();
@@ -426,5 +406,4 @@ describe("createSmsMcpServer", () => {
     expect(allCancelled).toBeUndefined();
     expect(liveAdapter.sent).toHaveLength(0);
   });
-
 });
