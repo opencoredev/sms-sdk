@@ -82,7 +82,8 @@ export type HttpRequest = {
  */
 export async function exchange(fetcher: FetchLike, url: string, init: HttpRequest): Promise<HttpExchange> {
   try {
-    const response = await fetcher(url, init);
+    // Let adapters classify the original status without forwarding credentials or replaying a send.
+    const response = await fetcher(url, { ...init, redirect: "manual" });
     const text = await readBoundedText(response, MAX_RESPONSE_BYTES, { signal: init.signal });
     if (text === undefined) {
       return {
