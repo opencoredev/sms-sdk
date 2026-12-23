@@ -366,6 +366,17 @@ describe("sms-sdk root dispatch", () => {
 });
 
 describe("sms-sdk CLI hardening", () => {
+  test.each(["doctor", "send"])("%s hides sender IDs even on missing confirmation", async (command) => {
+    const run = await cli(
+      [command, "--adapter", "vonage", "--to", "+14155550123", "--body", "Hi", "--live", "--confirm-to", "+14155550123"],
+      { env: { VONAGE_API_KEY: "k", VONAGE_API_SECRET: "s", VONAGE_FROM: "Acme" } },
+    );
+    expect(run.code).toBe(2);
+    expect(run.calls).toBe(0);
+    expect(run.err).toContain("--confirm-from");
+    expect(run.out + run.err).not.toContain("Acme");
+  });
+
   test("rejects --body followed by another flag and supports --body=... for flag-like text", async () => {
     const flagAsBody = await cli(
       [

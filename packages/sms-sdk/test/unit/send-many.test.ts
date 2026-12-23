@@ -208,6 +208,39 @@ describe("sms.sendMany", () => {
     }
   });
 
+  test("immediate cancellation stops the queue even when the first item fails validation", async () => {
+    const adapter = memory();
+    const sms = createSmsClient({ adapters: [adapter] });
+    const controller = new AbortController();
+    const batch = sms.sendMany(
+      [{ to: "+0", body: "invalid" }, { to: "+14155550123", body: "queued" }],
+      { signal: controller.signal },
+    );
+    controller.abort("stop");
+    const [invalid, queued] = await batch;
+    expect(invalid?.ok === false && invalid.error).toBeInstanceOf(InvalidRecipientError);
+    expect(queued?.ok === false && queued.error).toBeInstanceOf(SendAbortedError);
+    expect(adapter.sent).toHaveLength(0);
+  });
+
+  test("aborting a keyed batch before dispatch keeps an independent same-tick caller active", async () => {
+    const adapter = memory();
+    const sms = createSmsClient({ adapters: [adapter] });
+    const controller = new AbortController();
+    const input = { to: "+14155550123", body: "Hello", idempotencyKey: "shared" } as const;
+    const batch = sms.sendMany([input, { ...input, idempotencyKey: "alone" }], {
+      concurrency: 2,
+      signal: controller.signal,
+    });
+    const peer = sms.send(input);
+    controller.abort("cancel batch");
+    expect(await peer).toMatchObject({ replayed: true });
+    const [shared, alone] = await batch;
+    expect(shared).toMatchObject({ ok: false, error: { retrySafe: false, cause: "cancel batch" } });
+    expect(alone).toMatchObject({ ok: false, error: { retrySafe: true, cause: "cancel batch" } });
+    expect(adapter.sent.map((item) => item.idempotencyKey)).toEqual(["shared"]);
+  });
+
   test("aborts queued items with SendAbortedError and cancels in-flight items", async () => {
     const controller = new AbortController();
     const adapter = makeTimedAdapter({ "+14155550101": 60, "+14155550102": 60, "+14155550103": 60 });
