@@ -86,6 +86,14 @@ export function memoryIdempotencyStore(): MemoryIdempotencyStore {
   const entries = new Map<string, MemoryEntry>();
   let sweep = entries.entries();
 
+  const removeOutsideSweep = (key: string): void => {
+    if (entries.delete(key)) {
+      // After a Map shrinks, V8 keeps the old table alive until the iterator advances.
+      // Skip one candidate until the next pass instead of restarting at the first key.
+      sweep.next();
+    }
+  };
+
   // Advance across writes so long-lived reservations cannot hide expired keys.
   const sweepExpired = (now: number): void => {
     for (let i = 0; i < 8; i += 1) {
@@ -107,7 +115,7 @@ export function memoryIdempotencyStore(): MemoryIdempotencyStore {
       return null;
     }
     if (entry.expiresAt !== null && entry.expiresAt <= now) {
-      entries.delete(key);
+      removeOutsideSweep(key);
       return null;
     }
     return structuredClone(entry.record);
@@ -147,7 +155,7 @@ export function memoryIdempotencyStore(): MemoryIdempotencyStore {
     },
 
     async delete(key) {
-      entries.delete(key);
+      removeOutsideSweep(key);
     },
 
     get size() {
