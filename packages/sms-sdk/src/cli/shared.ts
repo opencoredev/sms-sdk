@@ -1,4 +1,4 @@
-import { maskPhoneNumber } from "../core/e164.js";
+import { isE164, maskPhoneNumber } from "../core/e164.js";
 import type { DoctorIo, DoctorOptions } from "./doctor.js";
 
 /** IO callbacks for {@link runCli}. */
@@ -80,5 +80,9 @@ export function parseHttpUrl(
 }
 
 export function displaySender(value: string): string {
-  return value.startsWith("+") ? maskPhoneNumber(value) : value;
+  return isE164(value) ? maskPhoneNumber(value) : "hidden";
+}
+
+export function senderConfirmationError(value: string): string {
+  return `Live send needs --confirm-from with the full value of --from or the configured sender (${displaySender(value)}).`;
 }

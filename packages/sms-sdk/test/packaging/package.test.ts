@@ -120,6 +120,39 @@ describe("published package", () => {
     expect(run("bun", [file], consumerDir).trim()).toBe("ok");
   });
 
+  test("Node releases deleted and expired records before the next reservation", () => {
+    const script = `
+      import { memoryIdempotencyStore } from "@opencoredev/sms-sdk";
+      import { text } from "node:stream/consumers";
+      import { setImmediate } from "node:timers/promises";
+      import { getHeapSnapshot } from "node:v8";
+
+      async function drain(method, keep) {
+        const store = memoryIdempotencyStore();
+        const now = Date.now() - 120_000;
+        for (let i = 0; i < 64; i++) {
+          const key = "appt:" + i;
+          const fingerprint = i.toString(16).padStart(64, method === "get" ? "e" : "d");
+          const { reservationId } = await store.reserve({ key, fingerprint, now });
+          const error = { name: "ProviderRejectedError", code: "provider_rejected", message: "Rejected", retrySafe: true, attempts: [] };
+          const record = { state: "rejected", fingerprint, error };
+          await store.finalize({ key, reservationId, record, ttlSec: 60, now });
+        }
+        for (let i = 0; i < 64 - keep; i++) await store[method]("appt:" + i);
+        return store;
+      }
+
+      const deleted = await drain("delete", 0);
+      const expired = await drain("get", 1);
+      await setImmediate();
+      // Keep both stores alive. Only the one untouched fingerprint should survive GC.
+      const heap = await text(getHeapSnapshot());
+      const fingerprints = new Set(heap.match(/(?:e{62}|d{62})[0-9a-f]{2}/g));
+      console.log(deleted.size, expired.size, fingerprints.size);
+    `;
+    expect(run("node", ["--input-type=module", "-e", script], consumerDir).trim()).toBe("0 1 1");
+  });
+
   test("a send works end to end from the installed package under Node", () => {
     const script = `
       import { createSmsClient } from "@opencoredev/sms-sdk";

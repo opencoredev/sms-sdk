@@ -18,6 +18,9 @@
     "test": "bun run --cwd packages/sms-sdk test && bun run --cwd apps/docs test",
     "lint": "oxlint --disable-nested-config --deny-warnings --report-unused-disable-directives packages/sms-sdk apps/docs/scripts scripts",
     "typecheck": "bun run --cwd packages/sms-sdk check-types",
+    "check-types": "bun run typecheck",
+    "check": "bun run lint && bun run check-types && bun run --cwd packages/sms-sdk test ./test/unit ./test/contracts ./test/webhooks && bun run --cwd apps/docs test",
+    "pack:check": "bun run --cwd packages/sms-sdk test ./test/packaging",
     "changeset": "changeset",
     "version-packages": "changeset version && bun scripts/sync-sdk-version.ts && bun install --lockfile-only",
     "release": "changeset publish"

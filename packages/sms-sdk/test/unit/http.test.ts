@@ -8,6 +8,7 @@ import { sinch } from "../../src/providers/sinch.js";
 import { telnyx } from "../../src/providers/telnyx.js";
 import { twilio } from "../../src/providers/twilio.js";
 import { vonage } from "../../src/providers/vonage.js";
+import { memory } from "../../src/testing/memory.js";
 import { parseSmsWebhook } from "../../src/webhooks/index.js";
 import { rejection, TWILIO_SID } from "../helpers.js";
 
@@ -35,6 +36,42 @@ function streamed(chunks: number, chunkBytes: number, status = 201): { readonly 
       ),
   };
 }
+
+test.each([302, 307])("does not follow HTTP %i redirects on sends or lookups", async (status) => {
+  const loopback = { hostname: "127.0.0.1", port: 0 };
+  const redirected: string[] = [];
+  using target = Bun.serve({
+    ...loopback,
+    async fetch(request) {
+      redirected.push(`${request.method} ${(await request.text()).length} bytes`);
+      return new Response(null, { status: 503 });
+    },
+  });
+  const requests: string[] = [];
+  using provider = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      requests.push(`${request.method} ${request.headers.get("authorization")}`);
+      return new Response(null, { status, headers: { Location: target.url.href } });
+    },
+  });
+
+  const backup = memory({ name: "backup" });
+  const sms = createSmsClient({
+    adapters: [telnyx({ apiKey: "fixture", from: "+15005550006", baseUrl: provider.url.href }), backup],
+    fallback: "on-known-rejection",
+    retry: { maxAttempts: 2, baseDelayMs: 0 },
+  });
+  const sendError = await rejection(sms.send({ to: "+14155550123", body: "Your code is 123456." }));
+  const lookupError = await rejection(sms.getMessage("msg-1"));
+
+  expect(redirected).toEqual([]);
+  expect(requests).toEqual(["POST Bearer fixture", "GET Bearer fixture"]);
+  expect(backup.sent).toHaveLength(0);
+  expect(sendError).toBeInstanceOf(HandoffUnknownError);
+  expect(sendError).toMatchObject({ reason: "unexpected_status", retrySafe: false, provider: { httpStatus: status } });
+  expect(lookupError).toMatchObject({ code: "message_lookup_failed", provider: { httpStatus: status } });
+});
 
 describe("exchange body limit", () => {
   test("reads a body up to the limit", async () => {

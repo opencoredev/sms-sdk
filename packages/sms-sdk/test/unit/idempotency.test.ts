@@ -180,6 +180,29 @@ describe("idempotent replay", () => {
 });
 
 describe("memoryIdempotencyStore contract", () => {
+  test("new keys gradually clear expired results while preserving reservations and unknown outcomes", async () => {
+    const store = memoryIdempotencyStore();
+    const pending = await store.reserve({ key: "pending", fingerprint: "f", now: Date.now() });
+    if (pending.kind !== "reserved") throw new Error("expected reservation");
+    const adapter = memory({ outcomes: [unknownOutcome("timeout"), rejectedOutcome("sender")] });
+    const sms = createSmsClient({ adapters: [adapter], idempotency: { store, ttlSec: 60 } });
+    await expect(sms.send(message)).rejects.toBeInstanceOf(HandoffUnknownError);
+    await expect(sms.send({ ...message, idempotencyKey: "rejected" })).rejects.toBeInstanceOf(ProviderRejectedError);
+    for (let i = 0; i < 24; i += 1) {
+      await sms.send({ ...message, idempotencyKey: `accepted-${i}` });
+    }
+    expect(store.size).toBe(27);
+
+    const now = Date.now() + 120_000;
+    for (let i = 0; i < 24; i += 1) {
+      await store.reserve({ key: `new-${i}`, fingerprint: "f", now });
+      if (i === 0) expect(store.size).toBeGreaterThan(3);
+    }
+    expect(store.size).toBe(26);
+    expect(await store.get("pending")).toMatchObject({ state: "reserved", reservationId: pending.reservationId });
+    expect((await store.get(message.idempotencyKey))?.state).toBe("unknown");
+  });
+
   test("reserve is exclusive", async () => {
     const store = memoryIdempotencyStore();
     const results = await Promise.all([

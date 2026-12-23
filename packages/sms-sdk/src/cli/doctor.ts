@@ -13,6 +13,7 @@ import {
   PROVIDER_ENV,
   type DoctorProvider,
 } from "./config.js";
+import { displaySender, senderConfirmationError } from "./shared.js";
 
 /** Where the doctor writes output. */
 export type DoctorIo = {
@@ -132,13 +133,19 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorExitCode>
     info(`sender: ${displaySender(senderText)}`);
   }
 
-  const preview = estimateSegments(args.body);
+  // Without --to, a placeholder recipient lets the sender and capability checks run.
+  const validationTarget = args.to === undefined ? "+10000000000" : isE164(args.to) ? args.to : undefined;
+  const validation =
+    adapter !== undefined && from !== undefined && validationTarget !== undefined
+      ? createSmsClient({ adapters: [adapter] }).validate({ to: validationTarget, from, body: args.body })
+      : undefined;
+  const preview = validation ?? estimateSegments(args.body);
   info(
     `body: ${preview.encoding.toUpperCase()}, ${preview.units} ${preview.encoding === "gsm7" ? "septets" : "UTF-16 units"}, ` +
       `${preview.segments} segment${preview.segments === 1 ? "" : "s"} (estimate, not a price quote)`,
   );
   if (preview.nonGsmCharacters.length > 0) {
-    info(`characters forcing UCS-2: ${preview.nonGsmCharacters.map((character) => JSON.stringify(character)).join(" ")}`);
+    info(`distinct characters forcing UCS-2: ${preview.nonGsmCharacters.length}`);
   }
 
   if (args.to !== undefined) {
@@ -149,11 +156,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorExitCode>
     }
   }
 
-  // Without --to, a placeholder recipient lets the sender and capability checks run.
-  const validationTarget = args.to === undefined ? "+10000000000" : isE164(args.to) ? args.to : undefined;
-  if (adapter !== undefined && from !== undefined && validationTarget !== undefined) {
-    const sms = createSmsClient({ adapters: [adapter] });
-    const validation = sms.validate({ to: validationTarget, from, body: args.body });
+  if (validation !== undefined) {
     if (validation.issues.length === 0) {
       ok("message passes local validation for this adapter");
     }
@@ -184,7 +187,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorExitCode>
     return 2;
   }
   if (args.confirmFrom !== senderText) {
-    io.stderr(`Live send needs --confirm-from ${senderText} (the sender that will be used).`);
+    io.stderr(senderConfirmationError(senderText));
     return 2;
   }
 
@@ -259,8 +262,4 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       confirmFrom: values.get("--confirm-from"),
     },
   };
-}
-
-function displaySender(value: string): string {
-  return value.startsWith("+") ? maskPhoneNumber(value) : value;
 }

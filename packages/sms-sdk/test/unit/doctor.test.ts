@@ -67,7 +67,15 @@ describe("doctor dry run", () => {
   test("previews encoding and segments as an estimate", async () => {
     const run = await doctor(["doctor", "--adapter", "telnyx", "--body", "Hello 📦"], { TELNYX_API_KEY: "k", TELNYX_FROM: "+15005550006" });
     expect(run.out).toContain("UCS2, 8 UTF-16 units, 1 segment (estimate, not a price quote)");
-    expect(run.out).toContain('characters forcing UCS-2: "📦"');
+    expect(run.out).toContain("distinct characters forcing UCS-2: 1");
+    expect(run.out + run.err).not.toContain("📦");
+  });
+
+  test("counts distinct characters privately even when the adapter is missing", async () => {
+    const run = await doctor(["doctor", "--adapter", "telnyx", "--body", "王明王"], {});
+    expect(run.code).toBe(1);
+    expect(run.out).toContain("distinct characters forcing UCS-2: 2");
+    expect(run.out + run.err).not.toMatch(/[王明]/);
   });
 
   test("fails on missing variables and malformed config", async () => {
@@ -123,10 +131,12 @@ describe("doctor --live gating", () => {
     expect(run.calls).toBe(0);
   });
 
-  test("requires --confirm-from equal to the configured sender, and names it", async () => {
+  test("requires the full --confirm-from but only shows a masked sender", async () => {
     const run = await doctor([...live, "--to", "+14155550123", "--confirm-to", "+14155550123"], twilioEnv);
     expect(run.code).toBe(2);
-    expect(run.err).toContain("--confirm-from +15005550006");
+    expect(run.err).toContain("--confirm-from");
+    expect(run.err).toContain("+1********06");
+    expect(run.out + run.err).not.toContain(twilioEnv.TWILIO_FROM);
     expect(run.calls).toBe(0);
   });
 

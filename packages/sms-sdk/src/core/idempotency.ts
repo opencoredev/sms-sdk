@@ -84,6 +84,30 @@ type MemoryEntry = { readonly record: IdempotencyRecord; readonly expiresAt: num
  */
 export function memoryIdempotencyStore(): MemoryIdempotencyStore {
   const entries = new Map<string, MemoryEntry>();
+  let sweep = entries.entries();
+
+  const removeOutsideSweep = (key: string): void => {
+    if (entries.delete(key)) {
+      // After a Map shrinks, V8 keeps the old table alive until the iterator advances.
+      // Skip one candidate until the next pass instead of restarting at the first key.
+      sweep.next();
+    }
+  };
+
+  // Advance across writes so long-lived reservations cannot hide expired keys.
+  const sweepExpired = (now: number): void => {
+    for (let i = 0; i < 8; i += 1) {
+      const next = sweep.next();
+      if (next.done) {
+        sweep = entries.entries();
+        break;
+      }
+      const [key, { expiresAt }] = next.value;
+      if (expiresAt !== null && expiresAt <= now) {
+        entries.delete(key);
+      }
+    }
+  };
 
   const read = (key: string, now: number): IdempotencyRecord | null => {
     const entry = entries.get(key);
@@ -91,7 +115,7 @@ export function memoryIdempotencyStore(): MemoryIdempotencyStore {
       return null;
     }
     if (entry.expiresAt !== null && entry.expiresAt <= now) {
-      entries.delete(key);
+      removeOutsideSweep(key);
       return null;
     }
     return structuredClone(entry.record);
@@ -103,6 +127,7 @@ export function memoryIdempotencyStore(): MemoryIdempotencyStore {
     },
 
     async reserve({ key, fingerprint, now }) {
+      sweepExpired(now);
       const existing = read(key, now);
       const claimable =
         existing === null || (existing.state === "rejected" && existing.fingerprint === fingerprint);
@@ -130,7 +155,7 @@ export function memoryIdempotencyStore(): MemoryIdempotencyStore {
     },
 
     async delete(key) {
-      entries.delete(key);
+      removeOutsideSweep(key);
     },
 
     get size() {
@@ -183,7 +208,10 @@ export function canonicalMessageKey(fields: FingerprintFields): string {
 }
 
 export async function fingerprintMessage(fields: FingerprintFields): Promise<string> {
-  const canonical = canonicalMessageKey(fields);
+  return fingerprintCanonicalMessage(canonicalMessageKey(fields));
+}
+
+export async function fingerprintCanonicalMessage(canonical: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

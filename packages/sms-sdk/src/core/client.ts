@@ -26,7 +26,7 @@ import { DELIVERIES, UNKNOWN_REASONS, runSendChain, type ChainResult, type SendC
 import { adaptersWithProviderOptions, canonicalProviderOptions, validateProviderOptions } from "./provider-options.js";
 import {
   canonicalMessageKey,
-  fingerprintMessage,
+  fingerprintCanonicalMessage,
   type FinalIdempotencyRecord,
   type IdempotencyStore,
 } from "./idempotency.js";
@@ -564,6 +564,11 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
       }
       throw issueToError(MESSAGE_NOT_OBJECT_ISSUE);
     }
+    return sendSnapshot(input, signal);
+  };
+
+  // Keep validation failures asynchronous so batch workers yield before taking another item.
+  const sendSnapshot = async (input: SmsSendInput, signal: AbortSignal | undefined): Promise<SmsSendResult> => {
     const preview = estimateSegments(typeof input.body === "string" ? input.body : "");
     const candidates = buildCandidates(input);
     if (signal?.aborted === true) {
@@ -575,7 +580,7 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
       return execute({ input, candidates, preview, signal, id: newId(), reservation: undefined });
     }
 
-    const fingerprintFields = {
+    const payloadKey = canonicalMessageKey({
       to: input.to,
       from: input.from ?? null,
       body: input.body,
@@ -585,8 +590,7 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
       webhookUrl: input.webhookUrl ?? null,
       providerOptions: canonicalProviderOptions(adapters, input.providerOptions),
       fromByAdapter: canonicalFromByAdapter(adapters, input),
-    };
-    const payloadKey = canonicalMessageKey(fingerprintFields);
+    });
 
     const awaitShared = (entry: InFlight, replayed: boolean | undefined): Promise<SmsSendResult> => {
       entry.waiters += 1;
@@ -759,28 +763,15 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
         inFlight.delete(key);
       }
     };
-    const promise = fingerprintMessage(fingerprintFields)
-      .then((fingerprint) =>
-        sendWithKey({
-          input,
-          candidates,
-          preview,
-          signal: controller.signal,
-          key,
-          fingerprint,
-          inFlightState: state,
-        }),
-      )
-      .then(
-        (result) => {
-          cleanup();
-          return result;
-        },
-        (error: unknown) => {
-          cleanup();
-          throw error;
-        },
-      );
+    const promise = sendWithKey({
+      input,
+      candidates,
+      preview,
+      signal: controller.signal,
+      key,
+      payloadKey,
+      inFlightState: state,
+    }).finally(cleanup);
     const entry: InFlight = {
       payloadKey,
       promise,
@@ -826,22 +817,28 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     readonly input: SmsSendInput;
     readonly candidates: [SendCandidate, ...SendCandidate[]];
     readonly preview: SegmentPreview;
-    readonly signal: AbortSignal | undefined;
+    readonly signal: AbortSignal;
     readonly key: string;
-    readonly fingerprint: string;
+    readonly payloadKey: string;
     readonly inFlightState?: InFlightState;
   }): Promise<SmsSendResult> => {
-    if (args.signal?.aborted === true) {
-      throw new SendAbortedError([], args.signal.reason);
-    }
     if (idempotency === undefined) {
+      // Register the shared send before dispatch, even without a store digest to await.
+      await Promise.resolve();
+      if (args.signal.aborted) {
+        throw new SendAbortedError([], args.signal.reason);
+      }
       return execute({ ...args, id: newId(), reservation: undefined });
     }
 
+    const fingerprint = await fingerprintCanonicalMessage(args.payloadKey);
+    if (args.signal.aborted) {
+      throw new SendAbortedError([], args.signal.reason);
+    }
     const now = Date.now();
     let rawReserved: unknown;
     try {
-      rawReserved = await idempotency.store.reserve({ key: args.key, fingerprint: args.fingerprint, now });
+      rawReserved = await idempotency.store.reserve({ key: args.key, fingerprint, now });
     } catch (error) {
       if (error instanceof SmsError) {
         throw error;
@@ -856,15 +853,14 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
       return execute({
         ...args,
         id: newId(),
-        reservation: { config: idempotency, key: args.key, fingerprint: args.fingerprint, id: reserved.reservationId },
+        reservation: { config: idempotency, key: args.key, fingerprint, id: reserved.reservationId },
       });
     }
-    const isSignalAborted = (s: AbortSignal | undefined): boolean => s?.aborted === true;
     if (isSignalAborted(args.signal)) {
-      throw new SendAbortedError([], args.signal?.reason);
+      throw new SendAbortedError([], args.signal.reason);
     }
     const record = reserved.record;
-    if (record.fingerprint !== args.fingerprint) {
+    if (record.fingerprint !== fingerprint) {
       throw new IdempotencyConflictError(args.key);
     }
     switch (record.state) {
@@ -1282,7 +1278,6 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
     }
 
     const results: SmsSendManyItemResult[] = Array.from({ length });
-    const sendOptions: SmsSendOptions | undefined = signal === undefined ? undefined : { signal };
     let nextIndex = 0;
 
     const worker = async (): Promise<void> => {
@@ -1308,7 +1303,7 @@ export function createSmsClient(options: SmsClientOptions): SmsClient {
         }
 
         try {
-          const result = await send(entry.input, sendOptions);
+          const result = await sendSnapshot(entry.input, signal);
           results[entry.index] = { ok: true, index: entry.index, result };
         } catch (error) {
           results[entry.index] = { ok: false, index: entry.index, error };

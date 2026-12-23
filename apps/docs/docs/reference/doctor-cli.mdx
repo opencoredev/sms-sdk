@@ -76,7 +76,7 @@ The sender comes from `--from`, else `<PROVIDER>_FROM`, else `TWILIO_MESSAGING_S
 1. Required environment variables are present.
 2. The adapter can be constructed, which checks the Account SID format, non-empty credentials, and a PEM private key for Vonage. The adapter's support status and notes are printed.
 3. A sender is configured, and its format is valid.
-4. The body's encoding, units, and estimated segments, plus any characters that force UCS-2.
+4. The body's encoding, units, estimated segments, and the number of distinct characters that force UCS-2.
 5. The recipient is E.164, when `--to` is given.
 6. The message passes local validation for this adapter, using a placeholder recipient when `--to` is not given.
 
