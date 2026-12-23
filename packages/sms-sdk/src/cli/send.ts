@@ -1,7 +1,6 @@
 import type { SmsAdapter, SmsFrom } from "../core/adapters.js";
 import { createSmsClient } from "../core/client.js";
 import { isE164, maskPhoneNumber } from "../core/e164.js";
-import { estimateSegments } from "../core/encoding.js";
 import { isSmsError } from "../core/errors.js";
 import type { SmsSendInput } from "../core/types.js";
 import {
@@ -12,7 +11,7 @@ import {
   parseSenderValue,
 } from "./config.js";
 import type { DoctorExitCode } from "./doctor.js";
-import { displaySender, isMissingFlagValue, splitFlagToken, type CliOptions } from "./shared.js";
+import { displaySender, isMissingFlagValue, senderConfirmationError, splitFlagToken, type CliOptions } from "./shared.js";
 
 const SEND_USAGE = `Usage: sms-sdk send --adapter <${DOCTOR_PROVIDERS.join("|")}> --to <+E164> [--body <text>] [options]
 
@@ -174,7 +173,6 @@ export async function runSend(argv: readonly string[], options: CliOptions): Pro
   };
 
   const validation = sms.validate(input);
-  const preview = estimateSegments(body);
   // Omit raw body characters (`nonGsmCharacters`) from CLI JSON diagnostics.
   const safeValidation = {
     supported: validation.supported,
@@ -207,7 +205,7 @@ export async function runSend(argv: readonly string[], options: CliOptions): Pro
       options.io.stdout(`  to: ${isE164(to) ? maskPhoneNumber(to) : "(invalid E.164)"}`);
       options.io.stdout(`  from: ${senderText === undefined ? "(missing)" : displaySender(senderText)}`);
       options.io.stdout(
-        `  body: ${preview.encoding.toUpperCase()}, ${preview.units} units, ${preview.segments} segment${preview.segments === 1 ? "" : "s"}`,
+        `  body: ${validation.encoding.toUpperCase()}, ${validation.units} units, ${validation.segments} segment${validation.segments === 1 ? "" : "s"}`,
       );
       if (validation.issues.length === 0) {
         options.io.stdout("Result: valid. Pass --live with --confirm-to and --confirm-from to send.");
@@ -239,7 +237,7 @@ export async function runSend(argv: readonly string[], options: CliOptions): Pro
     return 2;
   }
   if (values.get("--confirm-from") !== senderText) {
-    options.io.stderr(`Live send needs --confirm-from matching the sender in use (expected ${displaySender(senderText)}).`);
+    options.io.stderr(senderConfirmationError(senderText));
     return 2;
   }
 

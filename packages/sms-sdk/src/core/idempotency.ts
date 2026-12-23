@@ -84,6 +84,22 @@ type MemoryEntry = { readonly record: IdempotencyRecord; readonly expiresAt: num
  */
 export function memoryIdempotencyStore(): MemoryIdempotencyStore {
   const entries = new Map<string, MemoryEntry>();
+  let sweep = entries.entries();
+
+  // Advance across writes so long-lived reservations cannot hide expired keys.
+  const sweepExpired = (now: number): void => {
+    for (let i = 0; i < 8; i += 1) {
+      const next = sweep.next();
+      if (next.done) {
+        sweep = entries.entries();
+        break;
+      }
+      const [key, { expiresAt }] = next.value;
+      if (expiresAt !== null && expiresAt <= now) {
+        entries.delete(key);
+      }
+    }
+  };
 
   const read = (key: string, now: number): IdempotencyRecord | null => {
     const entry = entries.get(key);
@@ -103,6 +119,7 @@ export function memoryIdempotencyStore(): MemoryIdempotencyStore {
     },
 
     async reserve({ key, fingerprint, now }) {
+      sweepExpired(now);
       const existing = read(key, now);
       const claimable =
         existing === null || (existing.state === "rejected" && existing.fingerprint === fingerprint);
@@ -183,7 +200,10 @@ export function canonicalMessageKey(fields: FingerprintFields): string {
 }
 
 export async function fingerprintMessage(fields: FingerprintFields): Promise<string> {
-  const canonical = canonicalMessageKey(fields);
+  return fingerprintCanonicalMessage(canonicalMessageKey(fields));
+}
+
+export async function fingerprintCanonicalMessage(canonical: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
