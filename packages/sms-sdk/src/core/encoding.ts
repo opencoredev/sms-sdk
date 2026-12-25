@@ -10,8 +10,20 @@ export const GSM7_BASIC_CHARACTERS: string =
 /** Characters of the GSM 03.38 extension table. Each costs two septets (escape + character). */
 export const GSM7_EXTENSION_CHARACTERS: string = "\f^{}\\[~]|€";
 
-const BASIC = new Set(GSM7_BASIC_CHARACTERS);
-const EXTENSION = new Set(GSM7_EXTENSION_CHARACTERS);
+const EURO_CODE = 0x20ac;
+
+/** Septets per UTF-16 code unit, `0` when it is not in GSM-7. The euro sign is the only one past the end. */
+const SEPTETS = new Uint8Array(0x400);
+for (const character of GSM7_BASIC_CHARACTERS) {
+  SEPTETS[character.charCodeAt(0)] = 1;
+}
+for (const character of GSM7_EXTENSION_CHARACTERS) {
+  SEPTETS[character.charCodeAt(0)] = 2;
+}
+
+function septets(code: number): number {
+  return code < SEPTETS.length ? (SEPTETS[code] ?? 0) : code === EURO_CODE ? 2 : 0;
+}
 
 /** Single-message and per-segment capacity for each encoding. */
 export const SEGMENT_LIMITS: {
@@ -47,8 +59,8 @@ export type SegmentPreview = {
 
 /** Returns true when every character is in the GSM-7 basic or extension table. */
 export function isGsm7(text: string): boolean {
-  for (const character of text) {
-    if (!BASIC.has(character) && !EXTENSION.has(character)) {
+  for (let index = 0; index < text.length; index += 1) {
+    if (septets(text.charCodeAt(index)) === 0) {
       return false;
     }
   }
@@ -64,85 +76,69 @@ export function isGsm7(text: string): boolean {
  * are never split across segments.
  */
 export function estimateSegments(body: string): SegmentPreview {
-  const characters = Array.from(body);
-  const nonGsm = uniqueNonGsm(characters);
-  const encoding: SmsEncoding = nonGsm.length === 0 ? "gsm7" : "ucs2";
-  const costs = characters.map((character) => characterCost(character, encoding));
-  const units = costs.reduce((total, cost) => total + cost, 0);
-  const limits = SEGMENT_LIMITS[encoding];
-
-  if (units === 0) {
-    return preview({ encoding, segments: 0, units, unitsPerSegment: limits.single, remaining: limits.single, nonGsm });
-  }
-
-  if (units <= limits.single) {
-    return preview({
-      encoding,
-      segments: 1,
-      units,
-      unitsPerSegment: limits.single,
-      remaining: limits.single - units,
-      nonGsm,
-    });
-  }
-
-  const { segments, lastSegmentUnits } = packSegments(costs, limits.concatenated);
-  return preview({
-    encoding,
-    segments,
-    units,
-    unitsPerSegment: limits.concatenated,
-    remaining: limits.concatenated - lastSegmentUnits,
-    nonGsm,
-  });
+  return estimateGsm7(body) ?? estimateUcs2(body);
 }
 
-function characterCost(character: string, encoding: SmsEncoding): number {
-  if (encoding === "ucs2") {
-    return character.length;
-  }
-  return EXTENSION.has(character) ? 2 : 1;
-}
-
-function uniqueNonGsm(characters: readonly string[]): string[] {
-  const seen = new Set<string>();
-  for (const character of characters) {
-    if (!BASIC.has(character) && !EXTENSION.has(character)) {
-      seen.add(character);
-    }
-  }
-  return [...seen];
-}
-
-/** Greedily packs indivisible character costs into fixed-capacity segments. */
-function packSegments(costs: readonly number[], capacity: number): { segments: number; lastSegmentUnits: number } {
+/** Packs septets in one pass, or returns `undefined` at the first character outside GSM-7. */
+function estimateGsm7(body: string): SegmentPreview | undefined {
+  const { single, concatenated } = SEGMENT_LIMITS.gsm7;
+  let units = 0;
   let segments = 1;
   let used = 0;
-  for (const cost of costs) {
-    if (used + cost > capacity) {
+  for (let index = 0; index < body.length; index += 1) {
+    const cost = septets(body.charCodeAt(index));
+    if (cost === 0) {
+      return undefined;
+    }
+    units += cost;
+    if (used + cost > concatenated) {
       segments += 1;
       used = 0;
     }
     used += cost;
   }
-  return { segments, lastSegmentUnits: used };
+  return units <= single
+    ? preview("gsm7", units === 0 ? 0 : 1, units, single, single - units, [])
+    : preview("gsm7", segments, units, concatenated, concatenated - used, []);
 }
 
-function preview(input: {
-  encoding: SmsEncoding;
-  segments: number;
-  units: number;
-  unitsPerSegment: number;
-  remaining: number;
-  nonGsm: readonly string[];
-}): SegmentPreview {
+/** Packs UTF-16 code units, keeping surrogate pairs whole. */
+function estimateUcs2(body: string): SegmentPreview {
+  const { single, concatenated } = SEGMENT_LIMITS.ucs2;
+  const nonGsm = new Set<string>();
+  let segments = 1;
+  let used = 0;
+  for (const character of body) {
+    if (character.length > 1 || septets(character.charCodeAt(0)) === 0) {
+      nonGsm.add(character);
+    }
+    if (used + character.length > concatenated) {
+      segments += 1;
+      used = 0;
+    }
+    used += character.length;
+  }
+  const units = body.length;
+  return units <= single
+    ? preview("ucs2", 1, units, single, single - units, [...nonGsm])
+    : preview("ucs2", segments, units, concatenated, concatenated - used, [...nonGsm]);
+}
+
+function preview(
+  encoding: SmsEncoding,
+  segments: number,
+  units: number,
+  unitsPerSegment: number,
+  remainingInSegment: number,
+  nonGsmCharacters: readonly string[],
+): SegmentPreview {
   return {
-    encoding: input.encoding,
-    segments: input.segments,
-    units: input.units,
-    unitsPerSegment: input.unitsPerSegment,
-    remainingInSegment: input.remaining,
-    containsUnicode: input.encoding === "ucs2",
-    nonGsmCharacters: input.nonGsm,
+    encoding,
+    segments,
+    units,
+    unitsPerSegment,
+    remainingInSegment,
+    containsUnicode: encoding === "ucs2",
+    nonGsmCharacters,
   };
 }

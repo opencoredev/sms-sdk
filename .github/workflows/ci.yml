@@ -35,6 +35,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run changeset status --since=origin/${{ github.base_ref }}
 
+  # The docs app imports the SDK source, not its build, so these three jobs do not wait on each other.
   verify:
     name: Test, typecheck, build
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-medium' }}
@@ -52,8 +53,39 @@ jobs:
       - run: bun run lint
       - run: bun run typecheck
       - run: bun run test
-      - run: bun run build
+      - run: bun run --cwd packages/sms-sdk build
       - run: bun run --cwd apps/docs check:snippets
+
+  docs-check:
+    name: Docs types and links
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-medium' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
       - run: bun run --cwd apps/docs check
       - run: bun run --cwd apps/docs validate
+
+  docs-build:
+    name: Docs build and audit
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-medium' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd apps/docs build
       - run: bun run --cwd apps/docs audit
