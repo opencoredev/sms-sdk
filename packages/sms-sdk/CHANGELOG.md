@@ -38,7 +38,7 @@
 
 - [#5](https://github.com/opencoredev/sms-sdk/pull/5) [`8a0a5a4`](https://github.com/opencoredev/sms-sdk/commit/8a0a5a4861e79501c1f132a1cde0a6cfdf716a1c) Thanks [@leoisadev1](https://github.com/leoisadev1)! - Point the package homepage and README links at the docs site's own domain, www.sms-sdk.com.
 
-- [#71](https://github.com/opencoredev/sms-sdk/pull/71) [`cd2341e`](https://github.com/opencoredev/sms-sdk/commit/cd2341e4aeef52a425de2e1d588788ea92367a1a) Thanks [@leoisadev1](https://github.com/leoisadev1)! - Estimate encoding and segments in one pass, so validating and sending long messages takes less CPU and memory.
+- [#71](https://github.com/opencoredev/sms-sdk/pull/71) [`cd2341e`](https://github.com/opencoredev/sms-sdk/commit/cd2341e4aeef52a425de2e1d588788ea92367a1a) Thanks [@leoisadev1](https://github.com/leoisadev1)! - Estimate encoding and segments with far less work per character, so validating and sending long messages takes less CPU and memory.
 
 - [#65](https://github.com/opencoredev/sms-sdk/pull/65) [`95b88d6`](https://github.com/opencoredev/sms-sdk/commit/95b88d676d47e855ce91df7ea72e198580b3f882) Thanks [@leoisadev1](https://github.com/leoisadev1)! - Note in `sinch()` adapter `support.notes`, `PROVIDERS.md`, and package docs that Sinch's standalone SMS REST API reached end of sale on 15 April 2026 (existing accounts only), and update broken Sinch documentation links.
 
