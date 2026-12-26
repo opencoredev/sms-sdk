@@ -7,9 +7,10 @@ import { TWILIO_CAPABILITIES, twilio } from "../providers/twilio.js";
 import { VONAGE_BASIC_CAPABILITIES, VONAGE_JWT_CAPABILITIES, VONAGE_SUPPORT_NOTES, vonage } from "../providers/vonage.js";
 import { BANDWIDTH_CAPABILITIES, BANDWIDTH_SUPPORT_NOTES, bandwidth } from "../providers/bandwidth.js";
 import { SINCH_CAPABILITIES, SINCH_SUPPORT_NOTES, sinch } from "../providers/sinch.js";
+import { SMSBOOSTING_CAPABILITIES, SMSBOOSTING_SUPPORT_NOTES, smsboosting } from "../providers/smsboosting.js";
 
 /** Providers the doctor CLI can check. */
-export const DOCTOR_PROVIDERS = ["twilio", "telnyx", "plivo", "vonage", "bandwidth", "sinch"] as const;
+export const DOCTOR_PROVIDERS = ["twilio", "telnyx", "plivo", "vonage", "bandwidth", "sinch", "smsboosting"] as const;
 
 /** A provider name accepted by `--adapter`. */
 export type DoctorProvider = (typeof DOCTOR_PROVIDERS)[number];
@@ -48,6 +49,11 @@ export const PROVIDER_ENV: Readonly<
     optional: ["SINCH_FROM"],
     secret: ["SINCH_API_TOKEN"],
   },
+  smsboosting: {
+    required: [["SMSBOOSTING_API_KEY"]],
+    optional: ["SMSBOOSTING_FROM", "SMSBOOSTING_BASE_URL"],
+    secret: ["SMSBOOSTING_API_KEY"],
+  },
 };
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -66,6 +72,7 @@ export const PROVIDER_AUTH_MODES: Readonly<Record<DoctorProvider, readonly (read
   ],
   bandwidth: [["BANDWIDTH_USER_ID", "BANDWIDTH_API_TOKEN", "BANDWIDTH_API_SECRET", "BANDWIDTH_APPLICATION_ID"]],
   sinch: [["SINCH_SERVICE_PLAN_ID", "SINCH_API_TOKEN"]],
+  smsboosting: [["SMSBOOSTING_API_KEY"]],
 };
 
 function optionalNonAuthEnv(provider: DoctorProvider): readonly string[] {
@@ -141,6 +148,15 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = Object.freeze([
     webhookAuth: "HTTP Basic or HMAC-SHA256",
     requiredEnvSets: PROVIDER_AUTH_MODES.sinch,
     optionalEnv: optionalNonAuthEnv("sinch"),
+  },
+  {
+    name: "smsboosting",
+    support: { status: "partial", notes: SMSBOOSTING_SUPPORT_NOTES },
+    capabilities: SMSBOOSTING_CAPABILITIES,
+    messageLookup: false,
+    webhookAuth: "none (status/history polling)",
+    requiredEnvSets: PROVIDER_AUTH_MODES.smsboosting,
+    optionalEnv: optionalNonAuthEnv("smsboosting"),
   },
 ]);
 
@@ -313,6 +329,13 @@ export function adapterFromEnv(
       return bandwidth({ userId: get("BANDWIDTH_USER_ID"), apiToken: get("BANDWIDTH_API_TOKEN"), apiSecret: get("BANDWIDTH_API_SECRET"), applicationId: get("BANDWIDTH_APPLICATION_ID"), ...common });
     case "sinch":
       return sinch({ servicePlanId: get("SINCH_SERVICE_PLAN_ID"), apiToken: get("SINCH_API_TOKEN"), ...common });
+    case "smsboosting":
+      return smsboosting({
+        apiKey: get("SMSBOOSTING_API_KEY"),
+        ...(get("SMSBOOSTING_FROM").length > 0 ? { from: get("SMSBOOSTING_FROM") } : {}),
+        ...(get("SMSBOOSTING_BASE_URL").length > 0 ? { baseUrl: get("SMSBOOSTING_BASE_URL") } : {}),
+        ...common,
+      });
     default: {
       const _exhaustive: never = provider;
       return _exhaustive;

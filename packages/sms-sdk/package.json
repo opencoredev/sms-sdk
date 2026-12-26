@@ -11,6 +11,7 @@
     "vonage",
     "bandwidth",
     "sinch",
+    "smsboosting",
     "webhooks",
     "typescript"
   ],
@@ -71,6 +72,11 @@
       "types": "./dist/providers/sinch.d.ts",
       "import": "./dist/providers/sinch.js",
       "default": "./dist/providers/sinch.js"
+    },
+    "./smsboosting": {
+      "types": "./dist/providers/smsboosting.d.ts",
+      "import": "./dist/providers/smsboosting.js",
+      "default": "./dist/providers/smsboosting.js"
     },
     "./webhooks": {
       "types": "./dist/webhooks/index.d.ts",

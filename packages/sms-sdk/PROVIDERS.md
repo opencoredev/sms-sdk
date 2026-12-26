@@ -231,6 +231,18 @@ Sending uses `POST https://sms.api.sinch.com/xms/v1/{servicePlanId}/batches` wit
 
 Callback authentication ([callbacks](https://developers.sinch.com/docs/sms/api-reference/sms/webhooks)): Sinch provisions Basic credentials or OAuth 2.0 on the callback URL, and configures HMAC through your account manager. The parser requires `credentials`, either `{ kind: "basic", username, password }` (documented) or `{ kind: "hmac", webhookSecret }`. The SMS docs do not publish the HMAC format. The adapter uses the scheme Sinch documents for the Conversation API: base64 HMAC-SHA256 of `body.nonce.timestamp`, read from `x-sinch-webhook-signature`, `x-sinch-webhook-signature-nonce`, and `x-sinch-webhook-signature-timestamp`, with a 300-second timestamp tolerance. Confirm this format with Sinch before relying on HMAC. OAuth 2.0 callbacks are not supported.
 
+## SMSBoosting: partial
+
+Sources: public A2P SMS Boosting v1 API contract (checked 2026-12-14).
+
+Base URL `https://login.smsboosting.com/sms-boot/sms/boosting/v1`, authenticated with `Authorization: Bearer <apiKey>`. Documented endpoints: `POST /balance`, `POST /messages/simple`, `POST /messages`, `POST /status`, `POST /history`.
+
+Sending uses `POST /messages/simple` with `to`, `from`, `text`. A 2xx must contain a message ID (`messageId`, `id` or `msgId`) for the SDK to return `accepted`; anything else is `unknown`. Only 4xx responses can produce `rejected`. Rejection codes are mapped conservatively: `auth` (401/403, `AUTH`, `INVALID_KEY`), `rate_limited` (429, `RATE_LIMIT`), `sender` (`INVALID_SENDER`, `SENDER_NOT_ALLOWED`), `account` (`ACCOUNT_DISABLED`, `INSUFFICIENT_BALANCE`), `compliance` (`OPT_OUT`, `BLOCKED`, `COMPLIANCE`). Undocumented codes map to `request` and do not trigger fallback.
+
+Destination-based routing across 220+ countries and per-market sender requirements are documented by the product. Webhook signature verification, inbound parsing, MMS, scheduling, validity period and native idempotency are not documented for this API, so those capabilities are disabled. `getMessage` is omitted: the API exposes `POST /status`, while the contract harness requires a GET lookup; integrators can call status/history directly.
+
+Positioning: this adapter is an additional upstream. The SDK reaches it only after a primary provider proves a known rejection, so a team can evaluate an extra route for selected destinations without replacing its current provider. No pricing, rates, plans or competitor comparisons are part of this entry.
+
 ## Message lookup
 
 `getMessage` calls one read-only endpoint per provider and maps its status with the same table the adapter uses for send results or webhooks:
